@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "FieldTrack",
+  "description": "Field force management platform with multi-tenant RBAC, live GPS route tracking, geofenced attendance, visit photo proof, and monthly reporting.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

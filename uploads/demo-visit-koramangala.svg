@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1224"/>
+      <stop offset="60%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="520" fill="url(#bg)"/>
+  <circle cx="670" cy="110" r="140" fill="#0ea5e9" opacity="0.22"/>
+  <circle cx="140" cy="430" r="170" fill="#38bdf8" opacity="0.16"/>
+  <g stroke="#ffffff" stroke-opacity="0.08" stroke-width="1">
+    <line x1="0" y1="120" x2="800" y2="120"/>
+    <line x1="0" y1="240" x2="800" y2="240"/>
+    <line x1="0" y1="360" x2="800" y2="360"/>
+    <line x1="200" y1="0" x2="200" y2="520"/>
+    <line x1="400" y1="0" x2="400" y2="520"/>
+    <line x1="600" y1="0" x2="600" y2="520"/>
+  </g>
+  <rect x="52" y="48" width="696" height="424" rx="28" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  <rect x="86" y="88" width="160" height="34" rx="17" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-opacity="0.5"/>
+  <text x="166" y="110" text-anchor="middle" fill="#a7f3d0" font-family="sans-serif" font-size="14" font-weight="700">VERIFIED VISIT</text>
+  <text x="86" y="198" fill="#f8fafc" font-family="sans-serif" font-size="34" font-weight="700">Kaveri MedTech Clinic</text>
+  <text x="86" y="240" fill="#cbd5e1" font-family="sans-serif" font-size="20">Koramangala 4th Block • Quarterly Renewal Check-in</text>
+  <rect x="86" y="300" width="628" height="120" rx="18" fill="#020617" fill-opacity="0.45" stroke="#ffffff" stroke-opacity="0.14"/>
+  <text x="114" y="346" fill="#94a3b8" font-family="monospace" font-size="15">FIELDTRACK SITE CAPTURE • GPS &amp; TIMESTAMP EMBEDDED</text>
+  <text x="114" y="384" fill="#e2e8f0" font-family="monospace" font-size="16">BENGALURU FIELD OPS • ACCURACY ±6m • ON-SITE PROOF</text>
+</svg>

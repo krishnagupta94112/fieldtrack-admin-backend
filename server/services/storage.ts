@@ -1,0 +1,90 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import multer from 'multer';
+
+export interface StoredFileResult {
+  filename: string;
+  publicUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface StorageProvider {
+  getUploadDir(): string;
+  resolveSafeFilePath(filename: string): string | null;
+  saveBuffer(buffer: Buffer, originalName: string, mimeType: string): Promise<StoredFileResult>;
+}
+
+const ALLOWED_MIME_MAP: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+export class LocalDiskStorageProvider implements StorageProvider {
+  private readonly baseDir: string;
+
+  constructor(dirName = process.env.UPLOAD_DIR || 'uploads') {
+    this.baseDir = path.resolve(process.cwd(), dirName);
+    if (!fs.existsSync(this.baseDir)) {
+      fs.mkdirSync(this.baseDir, { recursive: true });
+    }
+  }
+
+  public getUploadDir(): string {
+    return this.baseDir;
+  }
+
+  public resolveSafeFilePath(filename: string): string | null {
+    const sanitized = path.basename(filename);
+    const resolved = path.resolve(this.baseDir, sanitized);
+    if (!resolved.startsWith(this.baseDir + path.sep)) {
+      return null;
+    }
+    return resolved;
+  }
+
+  public async saveBuffer(
+    buffer: Buffer,
+    _originalName: string,
+    mimeType: string
+  ): Promise<StoredFileResult> {
+    const ext = ALLOWED_MIME_MAP[mimeType.toLowerCase()];
+    if (!ext) {
+      throw new Error('Unsupported file type. Only JPEG, PNG, and WebP images are allowed.');
+    }
+    const filename = `visit-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+    const destPath = this.resolveSafeFilePath(filename);
+    if (!destPath) {
+      throw new Error('Invalid destination path.');
+    }
+    fs.writeFileSync(destPath, buffer);
+    return {
+      filename,
+      publicUrl: `/uploads/${filename}`,
+      mimeType,
+      sizeBytes: buffer.length,
+    };
+  }
+}
+
+export const storageProvider = new LocalDiskStorageProvider();
+
+const maxUploadMb = Number(process.env.MAX_UPLOAD_MB || 5);
+
+export const photoUploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_MIME_MAP[file.mimetype.toLowerCase()]) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only JPEG, PNG, and WebP images are permitted (max 5MB).'));
+    }
+  },
+});
