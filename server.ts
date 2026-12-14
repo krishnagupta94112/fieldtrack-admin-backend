@@ -8,7 +8,11 @@ import { db } from './server/db/store';
 import { sanitizeRequestInputs } from './server/middleware/auth';
 import { adminDataRouter } from './server/routes/adminData';
 import { authCompanyRouter } from './server/routes/authCompany';
+import { leaveReimbursementRouter } from './server/routes/leaveReimbursement';
 import { mobileRouter } from './server/routes/mobile';
+import { mobilePhase2Router } from './server/routes/mobilePhase2';
+import { readyReportsFormsRouter, startPhase2Scheduler } from './server/routes/readyReportsForms';
+import { tasksCustomersLocationsRouter } from './server/routes/tasksCustomersLocations';
 import { usersRouter } from './server/routes/users';
 import { seedDatabase } from './server/seed';
 import { storageProvider } from './server/services/storage';
@@ -86,11 +90,18 @@ async function startServer() {
     });
   });
 
-  // Mount API routes
+  // Mount API routes (Phase 1 + Phase 2)
   app.use('/api', authCompanyRouter);
   app.use('/api/users', usersRouter);
   app.use('/api/mobile', mobileRouter);
+  app.use('/api/mobile', mobilePhase2Router);
   app.use('/api', adminDataRouter);
+  app.use('/api', tasksCustomersLocationsRouter);
+  app.use('/api', leaveReimbursementRouter);
+  app.use('/api', readyReportsFormsRouter);
+
+  // Start background scheduler for scheduled report subscriptions & daily overdue task alerts
+  startPhase2Scheduler();
 
   // Structured API error handler (including Multer file type / size errors)
   app.use(
@@ -102,10 +113,10 @@ async function startServer() {
       _next: express.NextFunction
     ) => {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        res.status(400).json({ error: 'Uploaded photo exceeds maximum allowed size (5MB).' });
+        res.status(400).json({ error: 'Uploaded file exceeds maximum allowed size (5MB).' });
         return;
       }
-      if (err.message?.includes('Only JPEG, PNG')) {
+      if (err.message?.includes('Only JPEG, PNG') || err.message?.includes('Unsupported file type')) {
         res.status(400).json({ error: err.message });
         return;
       }

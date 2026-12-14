@@ -4,10 +4,13 @@ import {
   AlertTriangle,
   Building2,
   Calendar,
+  CalendarOff,
   CheckCircle2,
+  CheckSquare,
   ClipboardCheck,
   Clock,
   Globe2,
+  Receipt,
   UserCheck,
   UserMinus,
   Users,
@@ -62,6 +65,22 @@ interface DashboardData {
     isRead: boolean;
     createdAt: string;
   }>;
+  phase2?: {
+    tasks: {
+      total: number;
+      pending: number;
+      inProgress: number;
+      completed: number;
+      overdue: number;
+    };
+    leavePendingApprovals: number;
+    reimbursementPending: {
+      count: number;
+      totalAmount: number;
+      flaggedCount: number;
+      currency: string;
+    };
+  };
 }
 
 function getTodayDateString(tz: string): string {
@@ -412,6 +431,192 @@ export function DashboardPage() {
           </>
         )}
       </div>
+
+      {/* Phase 2 Summary Cards: Tasks, Leave Pending, Reimbursement Pending */}
+      {!loading && data?.phase2 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <button
+            type="button"
+            onClick={() => navigate('/tasks')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/18 border border-indigo-400/35 flex items-center justify-center shrink-0">
+                <CheckSquare className="w-6 h-6 text-indigo-500 dark:text-indigo-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Tasks
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.tasks.pending + data.phase2.tasks.inProgress}{' '}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    open
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-num">
+                  {data.phase2.tasks.completed} completed · {data.phase2.tasks.total} total
+                </div>
+              </div>
+            </div>
+            {data.phase2.tasks.overdue > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35">
+                {data.phase2.tasks.overdue} overdue
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/leave')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/18 border border-amber-400/35 flex items-center justify-center shrink-0">
+                <CalendarOff className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Leave Approvals Pending
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.leavePendingApprovals}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Requests awaiting manager review
+                </div>
+              </div>
+            </div>
+            {data.phase2.leavePendingApprovals > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/35">
+                Review
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/reimbursement')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/18 border border-emerald-400/35 flex items-center justify-center shrink-0">
+                <Receipt className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Reimbursement Pending
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.reimbursementPending.currency}{' '}
+                  {data.phase2.reimbursementPending.totalAmount}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-num">
+                  {data.phase2.reimbursementPending.count} claim(s) pending
+                </div>
+              </div>
+            </div>
+            {data.phase2.reimbursementPending.flaggedCount > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35">
+                {data.phase2.reimbursementPending.flaggedCount} flagged
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Phase 2 Summary Cards: Tasks, Leave Pending, Reimbursement Pending */}
+      {!loading && data?.phase2 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <button
+            type="button"
+            onClick={() => navigate('/tasks')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/18 border border-indigo-400/35 flex items-center justify-center shrink-0">
+                <CheckSquare className="w-6 h-6 text-indigo-500 dark:text-indigo-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Tasks
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.tasks.pending + data.phase2.tasks.inProgress}{' '}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    open
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-num">
+                  {data.phase2.tasks.completed} completed · {data.phase2.tasks.total} total
+                </div>
+              </div>
+            </div>
+            {data.phase2.tasks.overdue > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35">
+                {data.phase2.tasks.overdue} overdue
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/leave')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/18 border border-amber-400/35 flex items-center justify-center shrink-0">
+                <CalendarOff className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Leave Approvals Pending
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.leavePendingApprovals}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Requests awaiting manager review
+                </div>
+              </div>
+            </div>
+            {data.phase2.leavePendingApprovals > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/35">
+                Review
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/reimbursement')}
+            className="glass-card glass-card-hover rounded-[24px] p-5 text-left flex items-center justify-between gap-4 cursor-pointer"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/18 border border-emerald-400/35 flex items-center justify-center shrink-0">
+                <Receipt className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Reimbursement Pending
+                </div>
+                <div className="text-2xl font-extrabold tabular-num text-slate-900 dark:text-white">
+                  {data.phase2.reimbursementPending.currency}{' '}
+                  {data.phase2.reimbursementPending.totalAmount}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-num">
+                  {data.phase2.reimbursementPending.count} claim(s) pending
+                </div>
+              </div>
+            </div>
+            {data.phase2.reimbursementPending.flaggedCount > 0 && (
+              <span className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/35">
+                {data.phase2.reimbursementPending.flaggedCount} flagged
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Organization & Shift Breakdown Strip */}
       {!loading && data && (

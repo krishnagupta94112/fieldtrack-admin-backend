@@ -3,12 +3,18 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Bell,
+  Building2,
+  CalendarOff,
+  CheckSquare,
+  ClipboardList,
   LayoutDashboard,
   LogOut,
   MapPin,
+  MapPinned,
   Menu,
   Moon,
   Network,
+  Receipt,
   Settings,
   Sun,
   Users,
@@ -29,6 +35,12 @@ export function AppShell() {
     { to: '/users', label: 'Users', icon: Users, visible: can('users', 'view') },
     { to: '/org-structure', label: 'Org Structure', icon: Network, visible: can('orgTree', 'view') },
     { to: '/tracking', label: 'Tracking', icon: MapPin, visible: can('tracking', 'view') },
+    { to: '/tasks', label: 'Tasks', icon: CheckSquare, visible: can('tasks', 'view') },
+    { to: '/customers', label: 'Customers', icon: Building2, visible: can('customers', 'view') },
+    { to: '/locations', label: 'Locations', icon: MapPinned, visible: can('locations', 'view') },
+    { to: '/leave', label: 'Leave', icon: CalendarOff, visible: can('leave', 'view') },
+    { to: '/reimbursement', label: 'Reimbursement', icon: Receipt, visible: can('reimbursements', 'view') },
+    { to: '/forms', label: 'Forms', icon: ClipboardList, visible: can('forms', 'view') },
     { to: '/reports', label: 'Reports', icon: BarChart3, visible: can('reports', 'view') },
     { to: '/settings', label: 'Settings', icon: Settings, visible: can('settings', 'view') || can('roles', 'view') },
     {
@@ -48,9 +60,9 @@ export function AppShell() {
   const sidebarContent = (
     <div className="flex flex-col h-full">
       {/* Brand Lockup */}
-      <div className="flex items-center justify-between gap-3 px-2 pt-1 pb-6">
+      <div className="flex items-center justify-between gap-3 px-2 pt-0.5 pb-4">
         <div className="flex items-center gap-3 min-w-0">
-          <FieldTrackLogo size={38} />
+          <FieldTrackLogo size={36} />
           <div className="min-w-0">
             <div className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
               FieldTrack
@@ -71,7 +83,7 @@ export function AppShell() {
       </div>
 
       {/* Navigation Links */}
-      <nav aria-label="Main navigation" className="flex-1 flex flex-col gap-1.5">
+      <nav aria-label="Main navigation" className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-0.5">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -80,7 +92,7 @@ export function AppShell() {
               to={item.to}
               onClick={() => setMobileOpen(false)}
               className={({ isActive }) =>
-                `flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-sm font-semibold transition-all duration-200 min-h-[44px] whitespace-nowrap ${
+                `flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl text-[13.5px] font-semibold transition-all duration-200 min-h-[38px] whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'nav-pill-active'
                     : 'text-slate-700 dark:text-slate-200/85 hover:bg-slate-900/5 dark:hover:bg-white/10 hover:text-slate-950 dark:hover:text-white'
@@ -88,11 +100,11 @@ export function AppShell() {
               }
             >
               <span className="flex items-center gap-3">
-                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <Icon className="w-[17px] h-[17px] shrink-0" />
                 <span>{item.label}</span>
               </span>
               {typeof item.badge === 'number' && item.badge > 0 && (
-                <span className="px-2 py-0.5 text-xs font-bold tabular-num rounded-md bg-rose-500 text-white shadow-sm">
+                <span className="px-2 py-0.5 text-[11px] font-bold tabular-num rounded-md bg-rose-500 text-white shadow-sm">
                   {item.badge}
                 </span>
               )}
@@ -102,7 +114,7 @@ export function AppShell() {
       </nav>
 
       {/* Theme Toggle & User Profile Card */}
-      <div className="pt-4 mt-4 border-t border-slate-900/10 dark:border-white/12 space-y-3">
+      <div className="pt-3 mt-3 border-t border-slate-900/10 dark:border-white/12 space-y-2.5">
         <button
           type="button"
           onClick={toggleTheme}
@@ -182,7 +194,7 @@ export function AppShell() {
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="lg:hidden fixed inset-0 z-40 flex bg-slate-950/60 backdrop-blur-sm">
-          <aside className="glass-panel w-72 m-3 rounded-[26px] p-4 h-[calc(100vh-1.5rem)]">
+          <aside className="glass-sidebar w-72 m-3 rounded-[26px] p-4 h-[calc(100vh-1.5rem)]">
             {sidebarContent}
           </aside>
           <button
@@ -195,8 +207,8 @@ export function AppShell() {
       )}
 
       {/* Desktop Floating Liquid Glass Sidebar */}
-      <aside className="hidden lg:block w-[264px] shrink-0 p-4 pr-0">
-        <div className="glass-panel sticky top-4 h-[calc(100vh-2rem)] rounded-[28px] p-4">
+      <aside className="hidden lg:block w-[256px] shrink-0 p-4 pr-0">
+        <div className="glass-sidebar sticky top-4 h-[calc(100vh-2rem)] rounded-[28px] p-3.5">
           {sidebarContent}
         </div>
       </aside>

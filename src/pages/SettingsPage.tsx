@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
   Check,
   History,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, GlassModal, formatTimeInTz } from '../components/GlassUI';
+import { MapPinPicker } from '../components/MapPinPicker';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import type {
@@ -47,13 +49,14 @@ export function SettingsPage() {
 
   // Branch Modal
   const [branchModal, setBranchModal] = useState(false);
+  const [branchError, setBranchError] = useState<string | null>(null);
   const [branchForm, setBranchForm] = useState({
     id: '',
     name: '',
     address: '',
     latitude: '12.9716',
     longitude: '77.5946',
-    radiusMeters: 300,
+    radiusMeters: '100',
     workStartTime: '09:00',
     workEndTime: '18:00',
     timezone: 'Asia/Kolkata',
@@ -99,6 +102,7 @@ export function SettingsPage() {
           name: companyData.name,
           timezone: companyData.timezone,
           featureSwitches: companyData.featureSwitches,
+          customTaskTypes: companyData.customTaskTypes ?? [],
           defaultUserSettings: companyData.defaultUserSettings,
         }),
       });
@@ -118,13 +122,46 @@ export function SettingsPage() {
 
   const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBranchError(null);
+
+    if (!branchForm.name.trim() || branchForm.name.trim().length < 2) {
+      setBranchError('Branch Name is required (at least 2 characters).');
+      return;
+    }
+
+    const latRaw = branchForm.latitude.trim();
+    const lngRaw = branchForm.longitude.trim();
+    if (!latRaw || !lngRaw) {
+      setBranchError(
+        'Latitude and Longitude are required. Search for a location, click/drag the map pin, or enter valid coordinates.'
+      );
+      return;
+    }
+
+    const latNum = Number(latRaw);
+    const lngNum = Number(lngRaw);
+    if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+      setBranchError('Latitude must be a valid number between -90 and 90.');
+      return;
+    }
+    if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+      setBranchError('Longitude must be a valid number between -180 and 180.');
+      return;
+    }
+
+    const radNum = Number(branchForm.radiusMeters);
+    if (!Number.isFinite(radNum) || radNum < 20 || radNum > 50000) {
+      setBranchError('Radius must be between 20 and 50,000 meters.');
+      return;
+    }
+
     try {
       const payload = {
         name: branchForm.name.trim(),
         address: branchForm.address.trim(),
-        latitude: Number(branchForm.latitude),
-        longitude: Number(branchForm.longitude),
-        radiusMeters: Number(branchForm.radiusMeters),
+        latitude: latNum,
+        longitude: lngNum,
+        radiusMeters: radNum,
         workStartTime: branchForm.workStartTime,
         workEndTime: branchForm.workEndTime,
         timezone: branchForm.timezone,
@@ -142,7 +179,9 @@ export function SettingsPage() {
       setBranchModal(false);
       await loadAll();
     } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Could not save branch', 'error');
+      const msg = err instanceof ApiError ? err.message : 'Could not save branch';
+      setBranchError(msg);
+      pushToast(msg, 'error');
     }
   };
 
@@ -288,9 +327,21 @@ export function SettingsPage() {
                 },
                 {
                   key: 'tasks' as const,
-                  title: 'Tasks (Phase 2)',
-                  desc: 'Reserved schema switch for future release',
-                  locked: true,
+                  title: 'Tasks & Scheduling',
+                  desc: 'Enable task assignments, Kanban board, recurring tasks, and overdue alerts',
+                  locked: false,
+                },
+                {
+                  key: 'employeeCanCreateTasks' as const,
+                  title: 'Employees Can Create Own Tasks',
+                  desc: 'Allow field staff to create self-assigned tasks via mobile API',
+                  locked: false,
+                },
+                {
+                  key: 'employeeCanAddCustomers' as const,
+                  title: 'Employees Can Add Customers',
+                  desc: 'Allow field staff to register new customer accounts on the go',
+                  locked: false,
                 },
               ].map((sw) => (
                 <div
@@ -304,7 +355,7 @@ export function SettingsPage() {
                     <div className="text-xs text-slate-600 dark:text-slate-400">{sw.desc}</div>
                   </div>
                   <AppleSwitch
-                    checked={companyData.featureSwitches[sw.key]}
+                    checked={Boolean(companyData.featureSwitches[sw.key])}
                     disabled={!canEditSettings || sw.locked}
                     label={`Toggle ${sw.title}`}
                     onChange={(val) =>
@@ -319,6 +370,28 @@ export function SettingsPage() {
                   />
                 </div>
               ))}
+
+              <div className="pt-2">
+                <label className="block text-xs font-semibold mb-1.5">
+                  Custom Task Types (comma-separated, added to default visit/meeting/delivery/service/other)
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  value={(companyData.customTaskTypes ?? []).join(', ')}
+                  onChange={(e) =>
+                    setCompanyData({
+                      ...companyData,
+                      customTaskTypes: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder="installation, audit, collection"
+                  className="glass-input w-full rounded-xl px-4 py-2.5 text-sm"
+                />
+              </div>
             </div>
           </section>
 
@@ -499,14 +572,16 @@ export function SettingsPage() {
             {can('branches', 'create') && (
               <button
                 type="button"
+                data-testid="add-branch-btn"
                 onClick={() => {
+                  setBranchError(null);
                   setBranchForm({
                     id: '',
                     name: '',
                     address: '',
                     latitude: '12.9716',
                     longitude: '77.5946',
-                    radiusMeters: 300,
+                    radiusMeters: '100',
                     workStartTime: '09:00',
                     workEndTime: '18:00',
                     timezone: companyData?.timezone || 'Asia/Kolkata',
@@ -548,13 +623,14 @@ export function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        setBranchError(null);
                         setBranchForm({
                           id: b._id,
                           name: b.name,
                           address: b.address,
                           latitude: String(b.latitude),
                           longitude: String(b.longitude),
-                          radiusMeters: b.radiusMeters,
+                          radiusMeters: String(b.radiusMeters),
                           workStartTime: b.workStartTime,
                           workEndTime: b.workEndTime,
                           timezone: b.timezone,
@@ -725,70 +801,131 @@ export function SettingsPage() {
         open={branchModal}
         onClose={() => setBranchModal(false)}
         title={branchForm.id ? 'Edit Branch' : 'Add Branch'}
-        maxWidth="max-w-lg"
+        subtitle="Search an address or click/drag the map pin to auto-fill coordinates and preview the live geofence circle"
+        maxWidth="max-w-2xl"
       >
-        <form onSubmit={handleSaveBranch} className="space-y-3.5">
-          <div>
-            <label className="block text-xs font-semibold mb-1">Branch Name *</label>
-            <input
-              type="text"
-              required
-              value={branchForm.name}
-              onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
-              className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-            />
+        <form onSubmit={handleSaveBranch} noValidate className="space-y-4">
+          {branchError && (
+            <div
+              role="alert"
+              data-testid="branch-form-error"
+              className="rounded-2xl px-4 py-3 text-xs font-semibold bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{branchError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="branch-name" className="block text-xs font-semibold mb-1">
+                Branch Name *
+              </label>
+              <input
+                id="branch-name"
+                type="text"
+                value={branchForm.name}
+                onChange={(e) => {
+                  setBranchError(null);
+                  setBranchForm({ ...branchForm, name: e.target.value });
+                }}
+                placeholder="Bengaluru Indiranagar Hub"
+                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="branch-address" className="block text-xs font-semibold mb-1">
+                Address
+              </label>
+              <input
+                id="branch-address"
+                type="text"
+                value={branchForm.address}
+                onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
+                placeholder="Auto-filled from map search or type manually"
+                className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">Address</label>
-            <input
-              type="text"
-              value={branchForm.address}
-              onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
-              className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-            />
-          </div>
+
+          <MapPinPicker
+            testId="branch-google-map"
+            lat={branchForm.latitude.trim() !== '' ? Number(branchForm.latitude) : null}
+            lng={branchForm.longitude.trim() !== '' ? Number(branchForm.longitude) : null}
+            radiusMeters={Number(branchForm.radiusMeters) || 100}
+            onChange={(nextLat, nextLng, formattedAddress) => {
+              setBranchError(null);
+              setBranchForm((prev) => ({
+                ...prev,
+                latitude: String(nextLat),
+                longitude: String(nextLng),
+                address: formattedAddress || prev.address,
+              }));
+            }}
+            heightClass="h-60"
+          />
+
           <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-xs font-semibold mb-1">Latitude *</label>
+              <label htmlFor="branch-lat" className="block text-xs font-semibold mb-1">
+                Latitude *
+              </label>
               <input
+                id="branch-lat"
                 type="number"
                 step="any"
-                required
                 value={branchForm.latitude}
-                onChange={(e) => setBranchForm({ ...branchForm, latitude: e.target.value })}
+                onChange={(e) => {
+                  setBranchError(null);
+                  setBranchForm({ ...branchForm, latitude: e.target.value });
+                }}
+                placeholder="12.9716"
                 className="glass-input w-full rounded-xl px-3 py-2 text-sm font-mono-tabular"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Longitude *</label>
+              <label htmlFor="branch-lng" className="block text-xs font-semibold mb-1">
+                Longitude *
+              </label>
               <input
+                id="branch-lng"
                 type="number"
                 step="any"
-                required
                 value={branchForm.longitude}
-                onChange={(e) => setBranchForm({ ...branchForm, longitude: e.target.value })}
+                onChange={(e) => {
+                  setBranchError(null);
+                  setBranchForm({ ...branchForm, longitude: e.target.value });
+                }}
+                placeholder="77.5946"
                 className="glass-input w-full rounded-xl px-3 py-2 text-sm font-mono-tabular"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Radius (m)</label>
+              <label htmlFor="branch-radius" className="block text-xs font-semibold mb-1">
+                Radius (m) *
+              </label>
               <input
+                id="branch-radius"
                 type="number"
                 min={20}
                 max={50000}
-                required
                 value={branchForm.radiusMeters}
-                onChange={(e) =>
-                  setBranchForm({ ...branchForm, radiusMeters: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  setBranchError(null);
+                  setBranchForm({ ...branchForm, radiusMeters: e.target.value });
+                }}
                 className="glass-input w-full rounded-xl px-3 py-2 text-sm font-mono-tabular"
               />
             </div>
           </div>
+
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-xs font-semibold mb-1">Work Start</label>
+              <label htmlFor="branch-work-start" className="block text-xs font-semibold mb-1">
+                Work Start
+              </label>
               <input
+                id="branch-work-start"
                 type="time"
                 value={branchForm.workStartTime}
                 onChange={(e) => setBranchForm({ ...branchForm, workStartTime: e.target.value })}
@@ -796,8 +933,11 @@ export function SettingsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Work End</label>
+              <label htmlFor="branch-work-end" className="block text-xs font-semibold mb-1">
+                Work End
+              </label>
               <input
+                id="branch-work-end"
                 type="time"
                 value={branchForm.workEndTime}
                 onChange={(e) => setBranchForm({ ...branchForm, workEndTime: e.target.value })}
@@ -805,7 +945,7 @@ export function SettingsPage() {
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2 pt-3">
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-900/10 dark:border-white/12">
             <button
               type="button"
               onClick={() => setBranchModal(false)}
@@ -815,6 +955,7 @@ export function SettingsPage() {
             </button>
             <button
               type="submit"
+              data-testid="save-branch-btn"
               className="btn-primary-glass rounded-full px-6 py-2 text-xs font-bold cursor-pointer"
             >
               Save Branch

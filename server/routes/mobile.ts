@@ -14,6 +14,7 @@ import {
   haversineDistanceKm,
   isWithinGeofence,
 } from '../utils/geo';
+import { phonesMatch } from '../utils/phone';
 
 export const mobileRouter = Router();
 
@@ -35,7 +36,8 @@ async function notifyManagersAndAdmins(
       | 'checkout'
       | 'location-gap'
       | 'mock-location'
-      | 'device-pin-request';
+      | 'device-pin-request'
+      | 'visit-geofence-flag';
     title: string;
     body: string;
     relatedId: string | null;
@@ -116,25 +118,44 @@ async function recomputeAttendanceTotals(
 }
 
 // POST /api/mobile/login
-const mobileLoginSchema = z.object({
-  phone: z.string().trim().min(5),
-  password: z.string().min(1),
-});
+const mobileLoginSchema = z
+  .object({
+    phone: z.string().trim().min(3).optional(),
+    email: z.string().trim().min(3).optional(),
+    identifier: z.string().trim().min(3).optional(),
+    password: z.string().min(1),
+  })
+  .refine((d) => Boolean(d.phone || d.email || d.identifier), {
+    message: 'Mobile number or email is required.',
+  });
 
 mobileRouter.post('/login', mobileLoginLimiter, async (req, res) => {
   const parsed = mobileLoginSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Phone and password are required.' });
+    res.status(400).json({ error: 'Mobile number (or email) and password are required.' });
     return;
   }
 
-  const rawIdentifier = parsed.data.phone;
-  const user = await db.findOne(
-    'users',
-    (u) => u.phone === rawIdentifier || u.email.toLowerCase() === rawIdentifier.toLowerCase()
-  );
+  const rawIdentifier = (
+    parsed.data.phone ||
+    parsed.data.identifier ||
+    parsed.data.email ||
+    ''
+  ).trim();
+  const identifierLower = rawIdentifier.toLowerCase();
+  const looksLikeEmail = rawIdentifier.includes('@');
+
+  const user = await db.findOne('users', (u) => {
+    if (looksLikeEmail) {
+      return Boolean(u.email) && u.email.toLowerCase() === identifierLower;
+    }
+    return (
+      phonesMatch(u.phone, rawIdentifier) ||
+      (Boolean(u.email) && u.email.toLowerCase() === identifierLower)
+    );
+  });
   if (!user) {
-    res.status(401).json({ error: 'Invalid phone or password.' });
+    res.status(401).json({ error: 'Invalid mobile number/email or password.' });
     return;
   }
   const ok = await bcrypt.compare(parsed.data.password, user.passwordHash);
@@ -288,6 +309,16 @@ mobileRouter.post('/attendance/in', async (req, res) => {
   // Enforce location-restricted geofence when configured
   if (user.config.attendanceMethod === 'location-restricted') {
     let geofence = user.config.attendanceLocation;
+    if (!geofence && user.config.attendanceLocationId) {
+      const savedLoc = await db.findById('locations', user.config.attendanceLocationId);
+      if (savedLoc && savedLoc.companyId === user.companyId) {
+        geofence = {
+          lat: savedLoc.latitude,
+          lng: savedLoc.longitude,
+          radiusMeters: savedLoc.radiusMeters,
+        };
+      }
+    }
     if (!geofence && user.branchId) {
       const branch = await db.findById('branches', user.branchId);
       if (branch) {
@@ -484,7 +515,10 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
   };
 
   const schema = z.object({
-    customerName: z.string().trim().min(2).max(160),
+    customerId: z.string().nullable().optional(),
+    locationId: z.string().nullable().optional(),
+    taskId: z.string().nullable().optional(),
+    customerName: z.string().trim().min(2).max(160).optional(),
     eventType: z
       .enum(['visit', 'meeting', 'campaign', 'delivery', 'service', 'other'])
       .optional()
@@ -514,6 +548,33 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
   const timezone = company?.timezone ?? 'Asia/Kolkata';
   const checkinTime = parsed.data.time ?? new Date().toISOString();
   const dateStr = formatDateInTimezone(checkinTime, timezone);
+
+  let linkedCustomer = null;
+  if (parsed.data.customerId) {
+    const cust = await db.findById('customers', parsed.data.customerId);
+    if (!cust || cust.companyId !== user.companyId) {
+      res.status(400).json({ error: 'Invalid customerId for this company.' });
+      return;
+    }
+    linkedCustomer = cust;
+  }
+
+  let linkedLocation = null;
+  if (parsed.data.locationId) {
+    const savedLoc = await db.findById('locations', parsed.data.locationId);
+    if (!savedLoc || savedLoc.companyId !== user.companyId) {
+      res.status(400).json({ error: 'Invalid locationId for this company.' });
+      return;
+    }
+    linkedLocation = savedLoc;
+  }
+
+  const resolvedCustomerName =
+    parsed.data.customerName || linkedCustomer?.name || linkedLocation?.name || '';
+  if (!resolvedCustomerName || resolvedCustomerName.length < 2) {
+    res.status(400).json({ error: 'customerName, customerId, or locationId is required.' });
+    return;
+  }
 
   const day = await db.findOne(
     'attendanceDays',
@@ -554,6 +615,38 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
       ) * 100
     ) / 100;
 
+  // Validate against customer or location geofence if coordinates exist (flag + notify, never silently accept)
+  let geofenceFlagged = false;
+  let geofenceDistanceMeters: number | null = null;
+  const geofenceTarget =
+    linkedCustomer && linkedCustomer.latitude !== null && linkedCustomer.longitude !== null
+      ? {
+          lat: linkedCustomer.latitude,
+          lng: linkedCustomer.longitude,
+          radiusMeters: linkedCustomer.radiusMeters || 150,
+          label: linkedCustomer.name,
+        }
+      : linkedLocation
+        ? {
+            lat: linkedLocation.latitude,
+            lng: linkedLocation.longitude,
+            radiusMeters: linkedLocation.radiusMeters || 150,
+            label: linkedLocation.name,
+          }
+        : null;
+
+  if (geofenceTarget) {
+    const check = isWithinGeofence(
+      parsed.data.location,
+      { lat: geofenceTarget.lat, lng: geofenceTarget.lng },
+      geofenceTarget.radiusMeters
+    );
+    geofenceDistanceMeters = check.distanceMeters;
+    if (!check.within) {
+      geofenceFlagged = true;
+    }
+  }
+
   const needsApproval =
     parsed.data.requiresApproval === true || parsed.data.requiresApproval === 'true';
 
@@ -561,7 +654,10 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
     companyId: user.companyId,
     userId: user._id,
     attendanceDayId: day._id,
-    customerName: parsed.data.customerName,
+    customerId: linkedCustomer?._id ?? null,
+    locationId: linkedLocation?._id ?? null,
+    taskId: parsed.data.taskId ?? null,
+    customerName: resolvedCustomerName,
     checkinTime,
     checkinLocation: parsed.data.location,
     checkoutTime: null,
@@ -573,6 +669,8 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
     status: 'ongoing',
     durationMinutes: 0,
     distanceFromPreviousKm,
+    geofenceFlagged,
+    geofenceDistanceMeters,
     approvalStatus: needsApproval ? 'pending' : 'not-required',
     approvedBy: null,
   });
@@ -580,9 +678,13 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
   await recomputeAttendanceTotals(day, user);
 
   await notifyManagersAndAdmins(user.companyId, user, {
-    type: 'checkin',
-    title: 'Employee checked in at visit',
-    body: `${user.name} checked in at ${visit.customerName} (${visit.eventType}).`,
+    type: geofenceFlagged ? 'visit-geofence-flag' : 'checkin',
+    title: geofenceFlagged
+      ? 'Out-of-geofence visit check-in flagged'
+      : 'Employee checked in at visit',
+    body: geofenceFlagged
+      ? `${user.name} checked in at ${visit.customerName} ${geofenceDistanceMeters}m away (allowed radius: ${geofenceTarget?.radiusMeters}m).`
+      : `${user.name} checked in at ${visit.customerName} (${visit.eventType}).`,
     relatedId: visit._id,
   });
 
@@ -667,6 +769,28 @@ mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'),
   const day = await db.findById('attendanceDays', visit.attendanceDayId);
   if (day) {
     await recomputeAttendanceTotals(day, user);
+  }
+
+  // Update linked customer lastVisitAt and totalVisits on visit completion
+  if (updated.customerId) {
+    const cust = await db.findById('customers', updated.customerId);
+    if (cust && cust.companyId === user.companyId) {
+      await db.updateById('customers', cust._id, {
+        lastVisitAt: checkoutTime,
+        totalVisits: (cust.totalVisits ?? 0) + 1,
+      });
+    }
+  }
+
+  // Update linked customer lastVisitAt and totalVisits on visit completion
+  if (updated.customerId) {
+    const cust = await db.findById('customers', updated.customerId);
+    if (cust && cust.companyId === user.companyId) {
+      await db.updateById('customers', cust._id, {
+        lastVisitAt: checkoutTime,
+        totalVisits: (cust.totalVisits ?? 0) + 1,
+      });
+    }
   }
 
   await notifyManagersAndAdmins(user.companyId, user, {

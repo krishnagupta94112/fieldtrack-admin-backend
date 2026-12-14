@@ -11,8 +11,10 @@ import {
   sanitizeUserForClient,
   signAuthToken,
 } from '../middleware/auth';
+import { ensureCompanyPhase2Defaults } from '../services/phase2Helpers';
 import type { UserConfig } from '../types';
 import { ROLE_PERMISSION_MATRIX } from '../utils/permissions';
+import { isValidPhoneNumber, normalizePhoneNumber, phonesMatch } from '../utils/phone';
 
 export const authCompanyRouter = Router();
 
@@ -56,10 +58,23 @@ authCompanyRouter.post('/auth/register-company', authLimiter, async (req, res) =
 
   const { companyName, timezone, adminName, email, phone, password } = parsed.data;
   const emailLower = email.toLowerCase();
+  if (!isValidPhoneNumber(phone)) {
+    res.status(400).json({ error: 'Please provide a valid mobile number.' });
+    return;
+  }
+  const normalizedPhone = normalizePhoneNumber(phone);
 
-  const existing = await db.findOne('users', (u) => u.email.toLowerCase() === emailLower);
-  if (existing) {
+  const existingEmail = await db.findOne(
+    'users',
+    (u) => Boolean(u.email) && u.email.toLowerCase() === emailLower
+  );
+  if (existingEmail) {
     res.status(409).json({ error: 'An account with this email already exists.' });
+    return;
+  }
+  const existingPhone = await db.findOne('users', (u) => phonesMatch(u.phone, normalizedPhone));
+  if (existingPhone) {
+    res.status(409).json({ error: 'An account with this mobile number already exists.' });
     return;
   }
 
@@ -71,17 +86,24 @@ authCompanyRouter.post('/auth/register-company', authLimiter, async (req, res) =
       tracking: true,
       visits: true,
       photoProof: true,
-      tasks: false,
+      tasks: true,
+      employeeCanCreateTasks: true,
+      employeeCanAddCustomers: true,
     },
+    customTaskTypes: ['visit', 'meeting', 'delivery', 'service', 'other'],
     defaultUserSettings: { ...defaultNewCompanyUserConfig },
   });
+
+  await ensureCompanyPhase2Defaults(company._id);
 
   const passwordHash = await bcrypt.hash(password, 10);
   const superAdmin = await db.insert('users', {
     companyId: company._id,
     name: adminName,
     email: emailLower,
-    phone,
+    phone: normalizedPhone,
+    countryCode: '+91',
+    userType: 'office',
     passwordHash,
     role: 'super_admin',
     reportingTo: null,
@@ -127,22 +149,36 @@ authCompanyRouter.post('/auth/register-company', authLimiter, async (req, res) =
   });
 });
 
-const loginSchema = z.object({
-  email: z.string().trim().min(3),
-  password: z.string().min(1),
-});
+const loginSchema = z
+  .object({
+    identifier: z.string().trim().min(3).optional(),
+    email: z.string().trim().min(3).optional(),
+    phone: z.string().trim().min(3).optional(),
+    password: z.string().min(1),
+  })
+  .refine((d) => Boolean(d.identifier || d.email || d.phone), {
+    message: 'Email or mobile number is required.',
+  });
 
 authCompanyRouter.post('/auth/login', authLimiter, async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Email and password are required.' });
+    res.status(400).json({ error: 'Email or mobile number and password are required.' });
     return;
   }
-  const identifier = parsed.data.email.toLowerCase();
-  const user = await db.findOne(
-    'users',
-    (u) => u.email.toLowerCase() === identifier || u.phone === parsed.data.email
-  );
+  const rawIdentifier = (parsed.data.identifier || parsed.data.email || parsed.data.phone || '').trim();
+  const identifierLower = rawIdentifier.toLowerCase();
+  const looksLikeEmail = rawIdentifier.includes('@');
+
+  const user = await db.findOne('users', (u) => {
+    if (looksLikeEmail) {
+      return Boolean(u.email) && u.email.toLowerCase() === identifierLower;
+    }
+    return (
+      (Boolean(u.email) && u.email.toLowerCase() === identifierLower) ||
+      phonesMatch(u.phone, rawIdentifier)
+    );
+  });
   if (!user) {
     res.status(401).json({ error: 'Invalid credentials.' });
     return;
@@ -264,8 +300,11 @@ const updateCompanySchema = z.object({
       visits: z.boolean().optional(),
       photoProof: z.boolean().optional(),
       tasks: z.boolean().optional(),
+      employeeCanCreateTasks: z.boolean().optional(),
+      employeeCanAddCustomers: z.boolean().optional(),
     })
     .optional(),
+  customTaskTypes: z.array(z.string().trim().min(2).max(40)).max(20).optional(),
   defaultUserSettings: userConfigPatchSchema,
 });
 
@@ -294,8 +333,8 @@ authCompanyRouter.put(
       featureSwitches: {
         ...existing.featureSwitches,
         ...(parsed.data.featureSwitches ?? {}),
-        tasks: false, // Phase 1 placeholder remains off
       },
+      customTaskTypes: parsed.data.customTaskTypes ?? existing.customTaskTypes,
       defaultUserSettings: {
         ...existing.defaultUserSettings,
         ...(parsed.data.defaultUserSettings ?? {}),
@@ -329,9 +368,9 @@ authCompanyRouter.put(
 const branchSchema = z.object({
   name: z.string().trim().min(2).max(120),
   address: z.string().trim().max(300).optional().default(''),
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
-  radiusMeters: z.number().min(20).max(50000).default(250),
+  latitude: z.number().finite().min(-90).max(90),
+  longitude: z.number().finite().min(-180).max(180),
+  radiusMeters: z.number().finite().min(20).max(50000).default(100),
   workStartTime: z.string().regex(/^\d{2}:\d{2}$/).default('09:00'),
   workEndTime: z.string().regex(/^\d{2}:\d{2}$/).default('18:00'),
   workDays: z.array(z.number().int().min(0).max(6)).default([1, 2, 3, 4, 5, 6]),

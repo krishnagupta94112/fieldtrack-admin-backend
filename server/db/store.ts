@@ -7,9 +7,21 @@ import type {
   AuditLogDoc,
   BranchDoc,
   CompanyDoc,
+  CustomerDoc,
   DepartmentDoc,
+  FormSubmissionDoc,
+  FormTemplateDoc,
+  GeneratedReportDoc,
+  LeaveBalanceDoc,
+  LeaveRequestDoc,
+  LeaveTypeDoc,
+  LocationDoc,
   LocationPointDoc,
   NotificationDoc,
+  ReimbursementClaimDoc,
+  ReimbursementSettingsDoc,
+  ReportSubscriptionDoc,
+  TaskDoc,
   UserDoc,
   VisitDoc,
 } from '../types';
@@ -18,9 +30,21 @@ import {
   AuditLogModel,
   BranchModel,
   CompanyModel,
+  CustomerModel,
   DepartmentModel,
+  FormSubmissionModel,
+  FormTemplateModel,
+  GeneratedReportModel,
+  LeaveBalanceModel,
+  LeaveRequestModel,
+  LeaveTypeModel,
+  LocationModel,
   LocationPointModel,
   NotificationModel,
+  ReimbursementClaimModel,
+  ReimbursementSettingsModel,
+  ReportSubscriptionModel,
+  TaskModel,
   UserModel,
   VisitModel,
 } from '../models/mongooseModels';
@@ -35,6 +59,19 @@ export interface DatabaseState {
   visits: VisitDoc[];
   notifications: NotificationDoc[];
   auditLogs: AuditLogDoc[];
+  // Phase 2 collections
+  tasks: TaskDoc[];
+  customers: CustomerDoc[];
+  locations: LocationDoc[];
+  leaveTypes: LeaveTypeDoc[];
+  leaveBalances: LeaveBalanceDoc[];
+  leaveRequests: LeaveRequestDoc[];
+  reimbursementSettings: ReimbursementSettingsDoc[];
+  reimbursementClaims: ReimbursementClaimDoc[];
+  reportSubscriptions: ReportSubscriptionDoc[];
+  generatedReports: GeneratedReportDoc[];
+  formTemplates: FormTemplateDoc[];
+  formSubmissions: FormSubmissionDoc[];
 }
 
 export type CollectionName = keyof DatabaseState;
@@ -49,6 +86,18 @@ const EMPTY_STATE: DatabaseState = {
   visits: [],
   notifications: [],
   auditLogs: [],
+  tasks: [],
+  customers: [],
+  locations: [],
+  leaveTypes: [],
+  leaveBalances: [],
+  leaveRequests: [],
+  reimbursementSettings: [],
+  reimbursementClaims: [],
+  reportSubscriptions: [],
+  generatedReports: [],
+  formTemplates: [],
+  formSubmissions: [],
 };
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -70,6 +119,12 @@ function normalizeDoc<T extends { _id: unknown }>(raw: T): T {
       obj[key] = String(val);
     } else if (val instanceof Date) {
       obj[key] = val.toISOString();
+    } else if (Array.isArray(val)) {
+      obj[key] = val.map((el) =>
+        el && typeof el === 'object' && '_bsontype' in (el as Record<string, unknown>)
+          ? String(el)
+          : el
+      );
     }
   }
   if (obj._id !== undefined && obj._id !== null) {
@@ -94,6 +149,18 @@ class FieldTrackStore {
       visits: VisitModel as unknown as mongoose.Model<unknown>,
       notifications: NotificationModel as unknown as mongoose.Model<unknown>,
       auditLogs: AuditLogModel as unknown as mongoose.Model<unknown>,
+      tasks: TaskModel as unknown as mongoose.Model<unknown>,
+      customers: CustomerModel as unknown as mongoose.Model<unknown>,
+      locations: LocationModel as unknown as mongoose.Model<unknown>,
+      leaveTypes: LeaveTypeModel as unknown as mongoose.Model<unknown>,
+      leaveBalances: LeaveBalanceModel as unknown as mongoose.Model<unknown>,
+      leaveRequests: LeaveRequestModel as unknown as mongoose.Model<unknown>,
+      reimbursementSettings: ReimbursementSettingsModel as unknown as mongoose.Model<unknown>,
+      reimbursementClaims: ReimbursementClaimModel as unknown as mongoose.Model<unknown>,
+      reportSubscriptions: ReportSubscriptionModel as unknown as mongoose.Model<unknown>,
+      generatedReports: GeneratedReportModel as unknown as mongoose.Model<unknown>,
+      formTemplates: FormTemplateModel as unknown as mongoose.Model<unknown>,
+      formSubmissions: FormSubmissionModel as unknown as mongoose.Model<unknown>,
     };
   }
 
@@ -139,6 +206,18 @@ class FieldTrackStore {
           visits: parsed.visits ?? [],
           notifications: parsed.notifications ?? [],
           auditLogs: parsed.auditLogs ?? [],
+          tasks: parsed.tasks ?? [],
+          customers: parsed.customers ?? [],
+          locations: parsed.locations ?? [],
+          leaveTypes: parsed.leaveTypes ?? [],
+          leaveBalances: parsed.leaveBalances ?? [],
+          leaveRequests: parsed.leaveRequests ?? [],
+          reimbursementSettings: parsed.reimbursementSettings ?? [],
+          reimbursementClaims: parsed.reimbursementClaims ?? [],
+          reportSubscriptions: parsed.reportSubscriptions ?? [],
+          generatedReports: parsed.generatedReports ?? [],
+          formTemplates: parsed.formTemplates ?? [],
+          formSubmissions: parsed.formSubmissions ?? [],
         };
       } catch {
         this.state = structuredClone(EMPTY_STATE);

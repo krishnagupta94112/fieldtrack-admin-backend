@@ -12,7 +12,13 @@ export type PermissionResource =
   | 'roles'
   | 'visits'
   | 'notifications'
-  | 'auditLogs';
+  | 'auditLogs'
+  | 'tasks'
+  | 'customers'
+  | 'locations'
+  | 'leave'
+  | 'reimbursements'
+  | 'forms';
 
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'approve' | 'export';
 
@@ -28,14 +34,15 @@ export const ROLE_PERMISSION_MATRIX: Record<Role, RoleDefinition> = {
   super_admin: {
     role: 'super_admin',
     label: 'Super Admin',
-    description: 'Full access to company configuration, users, tracking, reports, and audit logs.',
+    description:
+      'Full access to company configuration, users, tracking, tasks, CRM, leave, reimbursements, forms, reports, and audit logs.',
     scope: 'company',
     permissions: {
       dashboard: ['view'],
       users: ['view', 'create', 'edit', 'delete'],
       orgTree: ['view'],
       tracking: ['view'],
-      reports: ['view', 'export'],
+      reports: ['view', 'create', 'edit', 'delete', 'export'],
       settings: ['view', 'edit'],
       branches: ['view', 'create', 'edit', 'delete'],
       departments: ['view', 'create', 'edit', 'delete'],
@@ -43,19 +50,26 @@ export const ROLE_PERMISSION_MATRIX: Record<Role, RoleDefinition> = {
       visits: ['view', 'approve'],
       notifications: ['view', 'edit'],
       auditLogs: ['view'],
+      tasks: ['view', 'create', 'edit', 'delete'],
+      customers: ['view', 'create', 'edit', 'delete', 'export'],
+      locations: ['view', 'create', 'edit', 'delete'],
+      leave: ['view', 'create', 'edit', 'delete', 'approve'],
+      reimbursements: ['view', 'edit', 'approve', 'export'],
+      forms: ['view', 'create', 'edit', 'delete', 'export'],
     },
   },
   admin: {
     role: 'admin',
     label: 'Admin',
-    description: 'Manages branches, departments, users, device bindings, tracking, and reports.',
+    description:
+      'Manages branches, departments, users, tasks, customers, locations, leave, reimbursements, forms, tracking, and reports.',
     scope: 'company',
     permissions: {
       dashboard: ['view'],
       users: ['view', 'create', 'edit', 'delete'],
       orgTree: ['view'],
       tracking: ['view'],
-      reports: ['view', 'export'],
+      reports: ['view', 'create', 'edit', 'delete', 'export'],
       settings: ['view', 'edit'],
       branches: ['view', 'create', 'edit', 'delete'],
       departments: ['view', 'create', 'edit', 'delete'],
@@ -63,19 +77,26 @@ export const ROLE_PERMISSION_MATRIX: Record<Role, RoleDefinition> = {
       visits: ['view', 'approve'],
       notifications: ['view', 'edit'],
       auditLogs: ['view'],
+      tasks: ['view', 'create', 'edit', 'delete'],
+      customers: ['view', 'create', 'edit', 'delete', 'export'],
+      locations: ['view', 'create', 'edit', 'delete'],
+      leave: ['view', 'create', 'edit', 'delete', 'approve'],
+      reimbursements: ['view', 'edit', 'approve', 'export'],
+      forms: ['view', 'create', 'edit', 'delete', 'export'],
     },
   },
   manager: {
     role: 'manager',
     label: 'Manager',
-    description: 'Views dashboard, tracking, visits, and reports strictly for their reporting subtree.',
+    description:
+      'Manages tasks, customer visits, leave/reimbursement approvals, tracking, and reports strictly for their reporting subtree.',
     scope: 'subtree',
     permissions: {
       dashboard: ['view'],
       users: ['view'],
       orgTree: ['view'],
       tracking: ['view'],
-      reports: ['view', 'export'],
+      reports: ['view', 'create', 'export'],
       settings: [],
       branches: ['view'],
       departments: ['view'],
@@ -83,12 +104,19 @@ export const ROLE_PERMISSION_MATRIX: Record<Role, RoleDefinition> = {
       visits: ['view', 'approve'],
       notifications: ['view', 'edit'],
       auditLogs: [],
+      tasks: ['view', 'create', 'edit'],
+      customers: ['view', 'create', 'edit', 'export'],
+      locations: ['view'],
+      leave: ['view', 'approve'],
+      reimbursements: ['view', 'approve', 'export'],
+      forms: ['view', 'export'],
     },
   },
   employee: {
     role: 'employee',
     label: 'Employee',
-    description: 'Field staff using mobile APIs for self attendance, visits, and GPS tracking only.',
+    description:
+      'Field staff using mobile APIs for self attendance, visits, tasks, customers, leave, claims, and forms only.',
     scope: 'self',
     permissions: {
       dashboard: [],
@@ -103,6 +131,12 @@ export const ROLE_PERMISSION_MATRIX: Record<Role, RoleDefinition> = {
       visits: [],
       notifications: ['view', 'edit'],
       auditLogs: [],
+      tasks: [],
+      customers: [],
+      locations: [],
+      leave: [],
+      reimbursements: [],
+      forms: [],
     },
   },
 };

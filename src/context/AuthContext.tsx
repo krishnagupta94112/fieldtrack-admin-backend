@@ -1,16 +1,22 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { apiRequest, setApiToken } from '../api/client';
-import type { CompanyDoc, Role, UserConfig } from '../../server/types';
+import type { CompanyDoc, Role, UserConfig, UserType } from '../../server/types';
 
 export interface SafeUser {
   _id: string;
   companyId: string;
   name: string;
+  firstName?: string;
+  lastName?: string;
   email: string;
   phone: string;
+  countryCode?: string;
   role: Role;
+  userType?: UserType;
   reportingTo: string | null;
   branchId: string | null;
+  workLocationId?: string | null;
+  workLocationType?: 'branch' | 'location' | null;
   departmentId: string | null;
   employeeCode: string;
   jobTitle: string;
@@ -23,8 +29,11 @@ export interface SafeUser {
   hasDevicePin: boolean;
   config: UserConfig;
   branchName?: string | null;
+  workLocationName?: string | null;
   departmentName?: string | null;
   reportingToName?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 interface AuthResponse {
@@ -40,7 +49,7 @@ interface AuthContextValue {
   permissions: Record<string, string[]>;
   unreadNotifications: number;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<void>;
   registerCompany: (payload: {
     companyName: string;
     timezone: string;
@@ -81,10 +90,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string) => {
+    async (identifier: string, password: string) => {
       const res = await apiRequest<AuthResponse>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ identifier, email: identifier, password }),
       });
       setApiToken(res.token);
       setUser(res.user);

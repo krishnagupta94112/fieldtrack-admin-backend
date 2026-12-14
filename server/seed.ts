@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { db, generateObjectId } from './db/store';
+import {
+  ensureDefaultLeaveTypes,
+  ensureReimbursementSettings,
+  ensureUserLeaveBalances,
+} from './services/phase2Helpers';
 import { storageProvider } from './services/storage';
 import type {
   AttendanceDayDoc,
@@ -16,6 +21,7 @@ import {
   formatDateInTimezone,
   haversineDistanceKm,
 } from './utils/geo';
+import { computeKmReimbursement, computeNextScheduleRun, toCsvString } from './utils/phase2';
 
 const TIMEZONE = 'Asia/Kolkata';
 
@@ -132,8 +138,11 @@ export async function seedDatabase(options: { force?: boolean } = {}): Promise<{
       tracking: true,
       visits: true,
       photoProof: true,
-      tasks: false,
+      tasks: true,
+      employeeCanCreateTasks: true,
+      employeeCanAddCustomers: true,
     },
+    customTaskTypes: ['visit', 'meeting', 'delivery', 'service', 'audit', 'other'],
     defaultUserSettings: defaultConfig(hqLat, hqLng, 300),
   });
 
@@ -687,7 +696,7 @@ export async function seedDatabase(options: { force?: boolean } = {}): Promise<{
     ],
   });
 
-  await seedEmployeeRouteDay({
+  const rohanToday = await seedEmployeeRouteDay({
     user: rohan,
     date: todayDate,
     inHHMM: '08:58',
@@ -1069,10 +1078,904 @@ export async function seedDatabase(options: { force?: boolean } = {}): Promise<{
     afterSummary: { deviceSetupStatus: 'reset-requested', pendingDeviceId: 'AND-SNEHA-NEW-99' },
   });
 
-  void snehaToday;
+  // =========================================================================
+  // 9. PHASE 2 DEMO DATA (Locations, Customers, Tasks, Leave, Reimbursement,
+  //    Scheduled Reports, and Form Builder)
+  // =========================================================================
+
+  function shiftDate(baseYmd: string, offsetDays: number): string {
+    const [yy, mm, dd] = baseYmd.split('-').map(Number);
+    const dt = new Date(Date.UTC(yy, mm - 1, dd + offsetDays, 6, 0, 0));
+    return formatDateInTimezone(dt, TIMEZONE);
+  }
+
+  const tomorrowDate = shiftDate(todayDate, 1);
+  const twoDaysAgoDate = shiftDate(todayDate, -2);
+  const threeDaysAgoDate = shiftDate(todayDate, -3);
+  const nextWeekDate = shiftDate(todayDate, 5);
+  const currentYear = Number(todayDate.slice(0, 4)) || new Date().getFullYear();
+
+  // 9a. Locations (4 operational sites with geofence circles)
+  const locCentralHub = await db.insert('locations', {
+    companyId: company._id,
+    name: 'MG Road Central Hub',
+    address: '42 MG Road, Ashok Nagar, Bengaluru 560001',
+    latitude: hqLat,
+    longitude: hqLng,
+    radiusMeters: 300,
+    assignedUserIds: [arjun._id, meera._id, sneha._id],
+    notes: 'Primary sales dispatch hub and geofenced morning check-in site.',
+    status: 'active',
+  });
+
+  const locWhitefieldDepot = await db.insert('locations', {
+    companyId: company._id,
+    name: 'Whitefield Service Depot',
+    address: 'ITPL Main Rd, Whitefield, Bengaluru 560066',
+    latitude: 12.9698,
+    longitude: 77.75,
+    radiusMeters: 250,
+    assignedUserIds: [rohan._id, kabir._id],
+    notes: 'Technical spares depot and East Bengaluru calibration center.',
+    status: 'active',
+  });
+
+  const locIndiranagarZone = await db.insert('locations', {
+    companyId: company._id,
+    name: 'Indiranagar Retail Zone',
+    address: '100 Feet Road, Indiranagar, Bengaluru 560038',
+    latitude: 12.9784,
+    longitude: 77.6408,
+    radiusMeters: 200,
+    assignedUserIds: [arjun._id, meera._id],
+    notes: 'High-density retail distributor corridor.',
+    status: 'active',
+  });
+
+  const locKoramangalaCluster = await db.insert('locations', {
+    companyId: company._id,
+    name: 'Koramangala MedTech Cluster',
+    address: '4th Block, Koramangala, Bengaluru 560034',
+    latitude: 12.9352,
+    longitude: 77.6245,
+    radiusMeters: 180,
+    assignedUserIds: [arjun._id, sneha._id],
+    notes: 'Clinic & pharmacy partner cluster.',
+    status: 'active',
+  });
+
+  // 9b. Customers (7 accounts, linked to today's Phase 1 visits for live coverage stats)
+  const custOrion = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Orion Retail Hub',
+    code: 'CUST-101',
+    contactPerson: 'Karthik Reddy',
+    phone: '+919845011101',
+    email: 'procurement@orionretail.example',
+    address: '100 Feet Road, Indiranagar, Bengaluru 560038',
+    latitude: 12.9784,
+    longitude: 77.6408,
+    radiusMeters: 150,
+    assignedTo: arjun._id,
+    tags: ['enterprise', 'retail', 'priority'],
+    status: 'active',
+    notes: 'Monthly merchandising & restock partner (4 flagship aisles).',
+    lastVisitAt: arjunToday.visits[0]?.checkoutTime ?? istIso(todayDate, '10:15'),
+    totalVisits: 6,
+  });
+
+  const custKaveri = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Kaveri MedTech Clinic',
+    code: 'CUST-102',
+    contactPerson: 'Dr. Nandini Bhat',
+    phone: '+919845011102',
+    email: 'ops@kaverimedtech.example',
+    address: '4th Block, Koramangala, Bengaluru 560034',
+    latitude: 12.9352,
+    longitude: 77.6245,
+    radiusMeters: 150,
+    assignedTo: arjun._id,
+    tags: ['healthcare', 'sla'],
+    status: 'active',
+    notes: 'Quarterly diagnostic supply SLA account.',
+    lastVisitAt: arjunToday.visits[1]?.checkoutTime ?? istIso(todayDate, '12:25'),
+    totalVisits: 4,
+  });
+
+  const custApexDiag = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Apex Horizon Diagnostics',
+    code: 'CUST-103',
+    contactPerson: 'Siddharth Rao',
+    phone: '+919845011103',
+    email: 'admin@apexhorizon.example',
+    address: 'Richmond Town, Bengaluru 560025',
+    latitude: 12.9524,
+    longitude: 77.6184,
+    radiusMeters: 150,
+    assignedTo: meera._id,
+    tags: ['healthcare', 'enterprise'],
+    status: 'active',
+    notes: 'Multi-branch diagnostics chain evaluating annual rollout.',
+    lastVisitAt: meeraToday.visits[0]?.checkoutTime ?? istIso(todayDate, '10:44'),
+    totalVisits: 3,
+  });
+
+  const custBluecrest = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Bluecrest Pharmacy Chain',
+    code: 'CUST-104',
+    contactPerson: 'Ananya Verma',
+    phone: '+919845011104',
+    email: 'stores@bluecrestpharma.example',
+    address: '27th Main, HSR Layout, Bengaluru 560102',
+    latitude: 12.9121,
+    longitude: 77.6446,
+    radiusMeters: 160,
+    assignedTo: meera._id,
+    tags: ['pharmacy', 'campaign'],
+    status: 'active',
+    notes: 'In-store promotional activation across 8 outlets.',
+    lastVisitAt: meeraToday.visits[1]?.checkinTime ?? istIso(todayDate, '11:32'),
+    totalVisits: 2,
+  });
+
+  const custPrestige = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Prestige Tech Logistics',
+    code: 'CUST-105',
+    contactPerson: 'Deepak Joshi',
+    phone: '+919845011105',
+    email: 'facilities@prestigelogistics.example',
+    address: 'EPIP Zone, Whitefield, Bengaluru 560066',
+    latitude: 12.9842,
+    longitude: 77.7215,
+    radiusMeters: 200,
+    assignedTo: rohan._id,
+    tags: ['service', 'sla', 'warehouse'],
+    status: 'active',
+    notes: 'Thermal sensor & bay scanner maintenance contract.',
+    lastVisitAt: rohanToday.visits[0]?.checkoutTime ?? istIso(todayDate, '10:20'),
+    totalVisits: 5,
+  });
+
+  const custDeccan = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Deccan Hardware Co.',
+    code: 'CUST-106',
+    contactPerson: 'Mahesh Shetty',
+    phone: '+919845011106',
+    email: 'sales@deccanhardware.example',
+    address: '4th Block, Jayanagar, Bengaluru 560011',
+    latitude: 12.9255,
+    longitude: 77.5838,
+    radiusMeters: 150,
+    assignedTo: sneha._id,
+    tags: ['distributor', 'retail'],
+    status: 'active',
+    notes: 'South Bengaluru flagship distributor.',
+    lastVisitAt: snehaToday.visits[0]?.checkoutTime ?? istIso(todayDate, '10:36'),
+    totalVisits: 3,
+  });
+
+  const custNammaFresh = await db.insert('customers', {
+    companyId: company._id,
+    name: 'Namma Fresh Mart',
+    code: 'CUST-107',
+    contactPerson: 'Divya Hegde',
+    phone: '+919845011107',
+    email: 'buyer@nammafresh.example',
+    address: 'Malleshwaram 8th Cross, Bengaluru 560003',
+    latitude: 13.0031,
+    longitude: 77.5643,
+    radiusMeters: 150,
+    assignedTo: sneha._id,
+    tags: ['retail', 'prospect'],
+    status: 'active',
+    notes: 'Not yet visited this month — scheduled for onboarding follow-up.',
+    lastVisitAt: null,
+    totalVisits: 0,
+  });
+
+  // Back-link Phase 1 visits to their corresponding Phase 2 Customer docs
+  if (arjunToday.visits[0]) {
+    await db.updateById('visits', arjunToday.visits[0]._id, {
+      customerId: custOrion._id,
+      locationId: locIndiranagarZone._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 8,
+    });
+  }
+  if (arjunToday.visits[1]) {
+    await db.updateById('visits', arjunToday.visits[1]._id, {
+      customerId: custKaveri._id,
+      locationId: locKoramangalaCluster._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 12,
+    });
+  }
+  if (meeraToday.visits[0]) {
+    await db.updateById('visits', meeraToday.visits[0]._id, {
+      customerId: custApexDiag._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 15,
+    });
+  }
+  if (meeraToday.visits[1]) {
+    await db.updateById('visits', meeraToday.visits[1]._id, {
+      customerId: custBluecrest._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 22,
+    });
+  }
+  if (rohanToday.visits[0]) {
+    await db.updateById('visits', rohanToday.visits[0]._id, {
+      customerId: custPrestige._id,
+      locationId: locWhitefieldDepot._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 18,
+    });
+  }
+  if (snehaToday.visits[0]) {
+    await db.updateById('visits', snehaToday.visits[0]._id, {
+      customerId: custDeccan._id,
+      geofenceFlagged: false,
+      geofenceDistanceMeters: 14,
+    });
+  }
+
+  // 9c. Tasks (7 realistic tasks across statuses, priorities, repeating & overdue)
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Orion Retail Q4 Display & Restock Audit',
+    description: 'Audit 4 flagship aisles, capture photo proof, and confirm Monday PO quantities.',
+    taskType: 'visit',
+    assignedTo: arjun._id,
+    assignedBy: priyaManager._id,
+    customerId: custOrion._id,
+    locationId: locIndiranagarZone._id,
+    dueDate: todayDate,
+    dueTime: '11:00',
+    reminderMinutesBefore: 30,
+    repeat: 'weekly',
+    priority: 'high',
+    status: 'completed',
+    completedAt: istIso(todayDate, '10:18'),
+    completionNote: 'Audited all 4 aisles; 120-unit restock order confirmed by Karthik.',
+    completionPhotoUrl: photo1,
+    visitId: arjunToday.visits[0]?._id ?? null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(twoDaysAgoDate, '09:30'),
+        actorId: priyaManager._id,
+        actorName: priyaManager.name,
+        action: 'created',
+        note: 'Assigned recurring weekly retail audit',
+      },
+      {
+        at: istIso(todayDate, '09:30'),
+        actorId: arjun._id,
+        actorName: arjun.name,
+        action: 'started',
+        note: 'Arrived on-site',
+      },
+      {
+        at: istIso(todayDate, '10:18'),
+        actorId: arjun._id,
+        actorName: arjun.name,
+        action: 'completed',
+        note: 'Completed with visit photo proof',
+      },
+    ],
+  });
+
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Bluecrest Pharmacy Campaign Activation',
+    description: 'Set up promotional POS standees and train store counter staff on QR check-ins.',
+    taskType: 'meeting',
+    assignedTo: meera._id,
+    assignedBy: priyaManager._id,
+    customerId: custBluecrest._id,
+    locationId: null,
+    dueDate: todayDate,
+    dueTime: '16:30',
+    reminderMinutesBefore: 30,
+    repeat: 'none',
+    priority: 'high',
+    status: 'in-progress',
+    completedAt: null,
+    completionNote: '',
+    completionPhotoUrl: null,
+    visitId: meeraToday.visits[1]?._id ?? null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(twoDaysAgoDate, '11:00'),
+        actorId: priyaManager._id,
+        actorName: priyaManager.name,
+        action: 'created',
+      },
+      {
+        at: istIso(todayDate, '11:32'),
+        actorId: meera._id,
+        actorName: meera.name,
+        action: 'started',
+        note: 'Checked in at HSR outlet',
+      },
+    ],
+  });
+
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Weekly SLA Check-In at Kaveri MedTech',
+    description: 'Verify cold-chain temperature logs and collect signed SLA checklist.',
+    taskType: 'visit',
+    assignedTo: arjun._id,
+    assignedBy: priyaManager._id,
+    customerId: custKaveri._id,
+    locationId: locKoramangalaCluster._id,
+    dueDate: nextWeekDate,
+    dueTime: '14:00',
+    reminderMinutesBefore: 45,
+    repeat: 'weekly',
+    priority: 'medium',
+    status: 'pending',
+    completedAt: null,
+    completionNote: '',
+    completionPhotoUrl: null,
+    visitId: null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(todayDate, '12:30'),
+        actorId: priyaManager._id,
+        actorName: priyaManager.name,
+        action: 'created',
+        note: 'Next weekly SLA visit scheduled',
+      },
+    ],
+  });
+
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Namma Fresh Mart Onboarding Visit',
+    description: 'Collect KYC documents, verify store geofence pin, and demo order catalog.',
+    taskType: 'visit',
+    assignedTo: sneha._id,
+    assignedBy: priyaManager._id,
+    customerId: custNammaFresh._id,
+    locationId: locCentralHub._id,
+    dueDate: twoDaysAgoDate, // Overdue task for live overdue visibility
+    dueTime: '17:00',
+    reminderMinutesBefore: 30,
+    repeat: 'none',
+    priority: 'high',
+    status: 'pending',
+    completedAt: null,
+    completionNote: '',
+    completionPhotoUrl: null,
+    visitId: null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(threeDaysAgoDate, '10:00'),
+        actorId: priyaManager._id,
+        actorName: priyaManager.name,
+        action: 'created',
+        note: 'Priority onboarding visit',
+      },
+    ],
+  });
+
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Prestige Bay #4 Scanner Firmware Patch',
+    description: 'Apply v2.4 telemetry patch and verify barcode scan latency under 180ms.',
+    taskType: 'service',
+    assignedTo: rohan._id,
+    assignedBy: vikramManager._id,
+    customerId: custPrestige._id,
+    locationId: locWhitefieldDepot._id,
+    dueDate: tomorrowDate,
+    dueTime: '11:30',
+    reminderMinutesBefore: 30,
+    repeat: 'monthly',
+    priority: 'medium',
+    status: 'pending',
+    completedAt: null,
+    completionNote: '',
+    completionPhotoUrl: null,
+    visitId: null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(todayDate, '09:00'),
+        actorId: vikramManager._id,
+        actorName: vikramManager.name,
+        action: 'created',
+      },
+    ],
+  });
+
+  await db.insert('tasks', {
+    companyId: company._id,
+    title: 'Depot Spares Inventory Audit',
+    description: 'Count calibration kits and replacement battery modules at Whitefield Depot.',
+    taskType: 'audit',
+    assignedTo: kabir._id,
+    assignedBy: vikramManager._id,
+    customerId: null,
+    locationId: locWhitefieldDepot._id,
+    dueDate: tomorrowDate,
+    dueTime: '15:00',
+    reminderMinutesBefore: 60,
+    repeat: 'none',
+    priority: 'low',
+    status: 'pending',
+    completedAt: null,
+    completionNote: '',
+    completionPhotoUrl: null,
+    visitId: null,
+    overdueNotifiedDate: null,
+    history: [
+      {
+        at: istIso(todayDate, '08:45'),
+        actorId: vikramManager._id,
+        actorName: vikramManager.name,
+        action: 'created',
+      },
+    ],
+  });
+
+  // 9d. Leave Types, Balances, and Requests
+  const leaveTypes = await ensureDefaultLeaveTypes(company._id);
+  const casualType = leaveTypes.find((lt) => lt.code === 'CL') ?? leaveTypes[0];
+  const sickType = leaveTypes.find((lt) => lt.code === 'SL') ?? leaveTypes[1] ?? leaveTypes[0];
+
+  for (const staff of allTrackedStaff) {
+    await ensureUserLeaveBalances(company._id, staff._id, currentYear);
+  }
+
+  // Pending Casual Leave (Arjun, 1 day tomorrow)
+  const arjunCasualBal = await db.findOne(
+    'leaveBalances',
+    (b) =>
+      b.companyId === company._id &&
+      b.userId === arjun._id &&
+      b.leaveTypeId === casualType._id &&
+      b.year === currentYear
+  );
+  if (arjunCasualBal) {
+    await db.updateById('leaveBalances', arjunCasualBal._id, { used: 2, pending: 1 });
+  }
+  const arjunLeaveReq = await db.insert('leaveRequests', {
+    companyId: company._id,
+    userId: arjun._id,
+    leaveTypeId: casualType._id,
+    kind: 'leave',
+    fromDate: tomorrowDate,
+    toDate: tomorrowDate,
+    daysCount: 1,
+    halfDay: 'none',
+    permissionFromTime: '',
+    permissionToTime: '',
+    reason: 'Family personal commitment; handed over Koramangala follow-ups to Meera.',
+    attachmentUrl: null,
+    approverId: priyaManager._id,
+    status: 'pending',
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: '',
+  });
+
+  // Pending Half-Day Sick Leave (Kabir, 0.5 day tomorrow)
+  const kabirSickBal = await db.findOne(
+    'leaveBalances',
+    (b) =>
+      b.companyId === company._id &&
+      b.userId === kabir._id &&
+      b.leaveTypeId === sickType._id &&
+      b.year === currentYear
+  );
+  if (kabirSickBal) {
+    await db.updateById('leaveBalances', kabirSickBal._id, { used: 1, pending: 0.5 });
+  }
+  await db.insert('leaveRequests', {
+    companyId: company._id,
+    userId: kabir._id,
+    leaveTypeId: sickType._id,
+    kind: 'leave',
+    fromDate: tomorrowDate,
+    toDate: tomorrowDate,
+    daysCount: 0.5,
+    halfDay: 'first',
+    permissionFromTime: '',
+    permissionToTime: '',
+    reason: 'Morning dental consultation; available for afternoon depot shift.',
+    attachmentUrl: null,
+    approverId: vikramManager._id,
+    status: 'pending',
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: '',
+  });
+
+  // Pending Short Permission (Sneha, 2 hrs)
+  await db.insert('leaveRequests', {
+    companyId: company._id,
+    userId: sneha._id,
+    leaveTypeId: casualType._id,
+    kind: 'permission',
+    fromDate: tomorrowDate,
+    toDate: tomorrowDate,
+    daysCount: 0,
+    halfDay: 'none',
+    permissionFromTime: '14:00',
+    permissionToTime: '16:00',
+    reason: 'Bank KYC visit near Jayanagar branch.',
+    attachmentUrl: null,
+    approverId: priyaManager._id,
+    status: 'pending',
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: '',
+  });
+
+  // Approved Leave (Meera, 3 days ago)
+  const meeraCasualBal = await db.findOne(
+    'leaveBalances',
+    (b) =>
+      b.companyId === company._id &&
+      b.userId === meera._id &&
+      b.leaveTypeId === casualType._id &&
+      b.year === currentYear
+  );
+  if (meeraCasualBal) {
+    await db.updateById('leaveBalances', meeraCasualBal._id, { used: 1, pending: 0 });
+  }
+  await db.insert('leaveRequests', {
+    companyId: company._id,
+    userId: meera._id,
+    leaveTypeId: casualType._id,
+    kind: 'leave',
+    fromDate: threeDaysAgoDate,
+    toDate: threeDaysAgoDate,
+    daysCount: 1,
+    halfDay: 'none',
+    permissionFromTime: '',
+    permissionToTime: '',
+    reason: 'Planned personal day off.',
+    attachmentUrl: null,
+    approverId: priyaManager._id,
+    status: 'approved',
+    decidedBy: priyaManager._id,
+    decidedAt: istIso(threeDaysAgoDate, '08:15'),
+    decisionNote: 'Approved — territory covered.',
+  });
+
+  // 9e. Reimbursement Settings & Claims (including 1 flagged >+20% KM variance claim!)
+  const reimbSettings = await ensureReimbursementSettings(company._id);
+  const receiptImg = ensureDemoPhotoProof(
+    'demo-receipt-sample.svg',
+    'Fuel & Transit Receipt',
+    'Bengaluru Field Expense • Verified Tax Invoice #FT-8841',
+    '#0284c7'
+  );
+
+  // Arjun: valid travel claim matching tracked km
+  const arjunClaimDist = Math.max(4, Math.round(arjunToday.day.totalDistanceKm * 10) / 10);
+  const arjunKmCalc = computeKmReimbursement(
+    arjunClaimDist,
+    reimbSettings.perKmRateByVehicle.bike,
+    arjunToday.day.totalDistanceKm
+  );
+  await db.insert('reimbursementClaims', {
+    companyId: company._id,
+    userId: arjun._id,
+    type: 'travel',
+    vehicleType: 'bike',
+    date: todayDate,
+    amount: arjunKmCalc.amount,
+    distanceKm: arjunClaimDist,
+    ratePerKm: reimbSettings.perKmRateByVehicle.bike,
+    fromPlace: 'MG Road Central Hub',
+    toPlace: 'Indiranagar & Koramangala Route',
+    description: 'Distributor route mileage for Orion Retail & Kaveri MedTech visits.',
+    receiptUrl: receiptImg,
+    attendanceDayId: arjunToday.day._id,
+    trackedDistanceKm: arjunToday.day.totalDistanceKm,
+    exceedsTrackedFlag: arjunKmCalc.exceedsTrackedFlag,
+    approverId: priyaManager._id,
+    status: 'pending',
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: '',
+    paidAt: null,
+  });
+
+  // Meera: FLAGGED travel claim exceeding tracked distance by >20%!
+  const meeraTracked = meeraToday.day.totalDistanceKm;
+  const meeraClaimDist = Math.round((meeraTracked * 1.65 + 4.5) * 10) / 10;
+  const meeraKmCalc = computeKmReimbursement(
+    meeraClaimDist,
+    reimbSettings.perKmRateByVehicle.car,
+    meeraTracked
+  );
+  const flaggedClaim = await db.insert('reimbursementClaims', {
+    companyId: company._id,
+    userId: meera._id,
+    type: 'travel',
+    vehicleType: 'car',
+    date: todayDate,
+    amount: meeraKmCalc.amount,
+    distanceKm: meeraClaimDist,
+    ratePerKm: reimbSettings.perKmRateByVehicle.car,
+    fromPlace: 'MG Road Central Hub',
+    toPlace: 'Richmond Town & HSR Layout',
+    description: 'Client demo route mileage (includes traffic detour via Outer Ring Rd).',
+    receiptUrl: receiptImg,
+    attendanceDayId: meeraToday.day._id,
+    trackedDistanceKm: meeraTracked,
+    exceedsTrackedFlag: meeraKmCalc.exceedsTrackedFlag,
+    approverId: priyaManager._id,
+    status: 'pending',
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: '',
+    paidAt: null,
+  });
+
+  // Rohan: approved food allowance
+  await db.insert('reimbursementClaims', {
+    companyId: company._id,
+    userId: rohan._id,
+    type: 'food',
+    vehicleType: null,
+    date: todayDate,
+    amount: 460,
+    distanceKm: 0,
+    ratePerKm: 0,
+    fromPlace: 'Whitefield',
+    toPlace: 'Bellandur',
+    description: 'Field technician lunch allowance during full-day SLA calibration.',
+    receiptUrl: receiptImg,
+    attendanceDayId: rohanToday.day._id,
+    trackedDistanceKm: rohanToday.day.totalDistanceKm,
+    exceedsTrackedFlag: false,
+    approverId: vikramManager._id,
+    status: 'approved',
+    decidedBy: vikramManager._id,
+    decidedAt: istIso(todayDate, '15:10'),
+    decisionNote: 'Receipt verified — approved for settlement.',
+    paidAt: null,
+  });
+
+  // Sneha: paid travel claim from 2 days ago
+  await db.insert('reimbursementClaims', {
+    companyId: company._id,
+    userId: sneha._id,
+    type: 'travel',
+    vehicleType: 'bike',
+    date: twoDaysAgoDate,
+    amount: 144,
+    distanceKm: 24,
+    ratePerKm: reimbSettings.perKmRateByVehicle.bike,
+    fromPlace: 'Central Hub',
+    toPlace: 'Jayanagar & JP Nagar',
+    description: 'South Bengaluru hardware distributor calls.',
+    receiptUrl: receiptImg,
+    attendanceDayId: null,
+    trackedDistanceKm: 22.8,
+    exceedsTrackedFlag: false,
+    approverId: priyaManager._id,
+    status: 'paid',
+    decidedBy: superAdmin._id,
+    decidedAt: istIso(twoDaysAgoDate, '19:00'),
+    decisionNote: 'Settled via NEFT batch.',
+    paidAt: istIso(todayDate, '09:15'),
+  });
+
+  // 9f. Scheduled Ready-Made Reports (1 active subscription + 1 generated CSV in My Reports)
+  const dailySub = await db.insert('reportSubscriptions', {
+    companyId: company._id,
+    createdBy: superAdmin._id,
+    templateId: 'daily-attendance',
+    name: 'Daily Operations Attendance Digest',
+    frequency: 'daily',
+    time: '19:00',
+    recipients: ['admin@fieldtrack.demo', 'priya.manager@fieldtrack.demo'],
+    filters: {},
+    active: true,
+    lastRunAt: istIso(todayDate, '08:00'),
+    nextRunAt: computeNextScheduleRun('daily', '19:00'),
+  });
+
+  const seededReportCsv = toCsvString(
+    ['Date', 'Employee Code', 'Employee Name', 'Status', 'Late (min)', 'Distance (km)', 'Visits'],
+    [
+      [todayDate, arjun.employeeCode, arjun.name, 'present', 0, arjunToday.day.totalDistanceKm, arjunToday.visits.length],
+      [todayDate, meera.employeeCode, meera.name, 'present', 18, meeraToday.day.totalDistanceKm, meeraToday.visits.length],
+      [todayDate, rohan.employeeCode, rohan.name, 'present', 0, rohanToday.day.totalDistanceKm, rohanToday.visits.length],
+      [todayDate, sneha.employeeCode, sneha.name, 'present', 6, snehaToday.day.totalDistanceKm, snehaToday.visits.length],
+      [todayDate, kabir.employeeCode, kabir.name, 'absent', 0, 0, 0],
+    ]
+  );
+  const storedCsv = await storageProvider.saveCsvReport(seededReportCsv, 'daily-attendance');
+  await db.insert('generatedReports', {
+    companyId: company._id,
+    subscriptionId: dailySub._id,
+    templateId: 'daily-attendance',
+    title: 'Daily Attendance Summary',
+    dateFrom: todayDate,
+    dateTo: todayDate,
+    rowCount: 5,
+    fileName: storedCsv.filename,
+    downloadUrl: storedCsv.publicUrl,
+    generatedBy: superAdmin._id,
+    emailStatus: 'not-configured',
+    emailRecipients: dailySub.recipients,
+  });
+
+  // 9g. Form Builder ("Visit Feedback" demo form + "Site Safety Checklist" + 2 submissions)
+  const demoSigUrl = ensureDemoPhotoProof(
+    'demo-customer-signature.svg',
+    'Karthik Reddy — Signed',
+    'Customer Sign-off • Orion Retail Hub • Verified On-Site',
+    '#10b981'
+  );
+
+  const visitFeedbackForm = await db.insert('formTemplates', {
+    companyId: company._id,
+    name: 'Visit Feedback',
+    description: 'Post-visit customer satisfaction rating, outcome dropdown, photo proof, and customer sign-off.',
+    assignedRoles: ['employee', 'manager'],
+    status: 'active',
+    createdBy: superAdmin._id,
+    fields: [
+      {
+        id: 'customer_rating',
+        type: 'rating',
+        label: 'Customer Satisfaction Rating (1–5)',
+        required: true,
+      },
+      {
+        id: 'visit_outcome',
+        type: 'dropdown',
+        label: 'Visit Outcome',
+        required: true,
+        options: ['Order Confirmed', 'Follow-up Needed', 'Demo Completed', 'Service Resolved', 'Escalated'],
+      },
+      {
+        id: 'remarks',
+        type: 'text',
+        label: 'Customer Remarks & Next Steps',
+        placeholder: 'Key notes from the site contact...',
+        required: false,
+      },
+      {
+        id: 'site_photo',
+        type: 'photo',
+        label: 'Site Photo Proof',
+        required: true,
+      },
+      {
+        id: 'customer_signature',
+        type: 'signature',
+        label: 'Customer Sign-off Signature',
+        required: true,
+      },
+    ],
+  });
+
+  await db.insert('formTemplates', {
+    companyId: company._id,
+    name: 'Equipment Calibration Checklist',
+    description: 'Field technician pre-dispatch verification with numeric readings, checkboxes, and GPS tag.',
+    assignedRoles: ['employee'],
+    status: 'active',
+    createdBy: vikramManager._id,
+    fields: [
+      {
+        id: 'unit_serial',
+        type: 'text',
+        label: 'Equipment Serial Number',
+        placeholder: 'e.g. FT-SN-2044',
+        required: true,
+      },
+      {
+        id: 'inspection_date',
+        type: 'date',
+        label: 'Inspection Date',
+        required: true,
+      },
+      {
+        id: 'voltage_reading',
+        type: 'number',
+        label: 'Measured Voltage (V)',
+        required: true,
+      },
+      {
+        id: 'safety_checks',
+        type: 'checkbox',
+        label: 'Safety Checks Completed',
+        required: true,
+        options: ['Grounding Verified', 'Sensor Cleaned', 'Firmware Updated', 'Seal Intact'],
+      },
+      {
+        id: 'overall_status',
+        type: 'radio',
+        label: 'Calibration Result',
+        required: true,
+        options: ['Pass', 'Conditional Pass', 'Requires Replacement'],
+      },
+      {
+        id: 'gps_tag',
+        type: 'location',
+        label: 'Verification GPS Location',
+        required: false,
+      },
+    ],
+  });
+
+  await db.insert('formSubmissions', {
+    companyId: company._id,
+    formId: visitFeedbackForm._id,
+    userId: arjun._id,
+    visitId: arjunToday.visits[0]?._id ?? null,
+    answers: {
+      customer_rating: 5,
+      visit_outcome: 'Order Confirmed',
+      remarks: 'All 4 display aisles restocked; customer confirmed 120-unit PO for Monday.',
+      site_photo: photo1,
+      customer_signature: demoSigUrl,
+    },
+    location: { lat: 12.9784, lng: 77.6408, address: '100 Feet Road, Indiranagar, Bengaluru' },
+    submittedAt: istIso(todayDate, '10:16'),
+  });
+
+  await db.insert('formSubmissions', {
+    companyId: company._id,
+    formId: visitFeedbackForm._id,
+    userId: rohan._id,
+    visitId: rohanToday.visits[0]?._id ?? null,
+    answers: {
+      customer_rating: 4,
+      visit_outcome: 'Service Resolved',
+      remarks: 'Thermal sensor replaced on bay #3 scanner; telemetry verified.',
+      site_photo: photo3,
+      customer_signature: demoSigUrl,
+    },
+    location: { lat: 12.9842, lng: 77.7215, address: 'EPIP Zone, Whitefield, Bengaluru' },
+    submittedAt: istIso(todayDate, '10:22'),
+  });
+
+  // 9h. Phase 2 Notifications for Admin & Manager
+  for (const recipientId of notifyRecipients) {
+    await db.insert('notifications', {
+      companyId: company._id,
+      userId: recipientId,
+      type: 'leave-applied',
+      title: 'New leave request pending',
+      body: `Arjun Nair applied for 1 day Casual Leave on ${tomorrowDate}.`,
+      relatedId: arjunLeaveReq._id,
+      isRead: false,
+    });
+    await db.insert('notifications', {
+      companyId: company._id,
+      userId: recipientId,
+      type: 'reimbursement-submitted',
+      title: 'Flagged KM reimbursement claim',
+      body: `Meera Iyer claimed ${meeraClaimDist} km vs tracked ${meeraTracked} km (+20% variance threshold exceeded).`,
+      relatedId: flaggedClaim._id,
+      isRead: false,
+    });
+  }
 
   console.log(
-    `[FieldTrack Seed] Seeded company "${company.name}" with 2 branches, 2 departments, 8 users, and 10 days of attendance + live route telemetry for ${todayDate}.`
+    `[FieldTrack Seed] Seeded company "${company.name}" with Phase 1 + Phase 2 demo data (2 branches, 4 locations, 7 customers, 6 tasks, leave types/balances/requests, reimbursement claims, scheduled report, 2 form templates) for ${todayDate}.`
   );
   return { seeded: true, todayDate };
 }

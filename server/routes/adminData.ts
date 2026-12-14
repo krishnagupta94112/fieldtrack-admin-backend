@@ -165,6 +165,34 @@ adminDataRouter.get('/dashboard', requirePermission('dashboard', 'view'), async 
   );
   notifications.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
+  // Phase 2 scoped summary metrics (Tasks, Leave Pending, Reimbursement Pending)
+  const scopedTasks = await db.find(
+    'tasks',
+    (t) => t.companyId === companyId && accessibleIds.has(t.assignedTo)
+  );
+  const openTasks = scopedTasks.filter((t) => t.status === 'pending' || t.status === 'in-progress');
+  const overdueTasksCount = openTasks.filter((t) => t.dueDate < dateStr).length;
+
+  const pendingLeaves = await db.find(
+    'leaveRequests',
+    (lr) =>
+      lr.companyId === companyId &&
+      lr.status === 'pending' &&
+      accessibleIds.has(lr.userId)
+  );
+
+  const pendingReimbursements = await db.find(
+    'reimbursementClaims',
+    (rc) =>
+      rc.companyId === companyId &&
+      rc.status === 'pending' &&
+      accessibleIds.has(rc.userId)
+  );
+  const reimbSettings = await db.findOne(
+    'reimbursementSettings',
+    (s) => s.companyId === companyId
+  );
+
   res.json({
     date: dateStr,
     timezone,
@@ -185,6 +213,23 @@ adminDataRouter.get('/dashboard', requirePermission('dashboard', 'view'), async 
       managers: activeScopedUsers.filter((u) => u.role === 'manager').length,
       branches: branches.length,
       departments: departments.length,
+    },
+    phase2: {
+      tasks: {
+        total: scopedTasks.length,
+        pending: scopedTasks.filter((t) => t.status === 'pending').length,
+        inProgress: scopedTasks.filter((t) => t.status === 'in-progress').length,
+        completed: scopedTasks.filter((t) => t.status === 'completed').length,
+        overdue: overdueTasksCount,
+      },
+      leavePendingApprovals: pendingLeaves.length,
+      reimbursementPending: {
+        count: pendingReimbursements.length,
+        totalAmount:
+          Math.round(pendingReimbursements.reduce((acc, c) => acc + c.amount, 0) * 100) / 100,
+        flaggedCount: pendingReimbursements.filter((c) => c.exceedsTrackedFlag).length,
+        currency: reimbSettings?.currency ?? 'INR',
+      },
     },
     trend,
     recentActivity,

@@ -12,73 +12,46 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, AvatarCircle, GlassModal } from '../components/GlassUI';
+import { UserWizardModal } from '../components/UserWizardModal';
 import { useAuth, type SafeUser } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import type { AttendanceMethod, BranchDoc, DepartmentDoc, Role, TrackingMode } from '../../server/types';
+import type {
+  AttendanceMethod,
+  BranchDoc,
+  DepartmentDoc,
+  FormTemplateDoc,
+  LocationDoc,
+  TrackingMode,
+} from '../../server/types';
 
-interface UserFormState {
-  name: string;
-  email: string;
-  phone: string;
-  password: string;
-  role: Role;
-  reportingTo: string;
-  branchId: string;
-  departmentId: string;
-  employeeCode: string;
-  jobTitle: string;
-  joiningDate: string;
-  employmentType: 'full-time' | 'part-time' | 'contract' | 'field-agent';
-  status: 'active' | 'inactive' | 'suspended';
-  attendanceMethod: AttendanceMethod;
-  attendanceLat: string;
-  attendanceLng: string;
-  attendanceRadius: number;
-  workStartTime: string;
-  workEndTime: string;
-  trackingEnabled: boolean;
-  trackingStartTime: string;
-  trackingEndTime: string;
-  trackingMode: TrackingMode;
-  trackingIntervalSeconds: number;
-  offlineTrackingAllowed: boolean;
+function formatUserTypeLabel(userType?: SafeUser['userType']): string {
+  if (userType === 'office') return 'Office';
+  if (userType === 'vehicle') return 'Vehicle';
+  return 'On-field';
 }
 
-const EMPTY_FORM: UserFormState = {
-  name: '',
-  email: '',
-  phone: '',
-  password: '',
-  role: 'employee',
-  reportingTo: '',
-  branchId: '',
-  departmentId: '',
-  employeeCode: '',
-  jobTitle: '',
-  joiningDate: new Date().toISOString().slice(0, 10),
-  employmentType: 'field-agent',
-  status: 'active',
-  attendanceMethod: 'location-restricted',
-  attendanceLat: '12.9716',
-  attendanceLng: '77.5946',
-  attendanceRadius: 300,
-  workStartTime: '09:00',
-  workEndTime: '18:00',
-  trackingEnabled: true,
-  trackingStartTime: '09:00',
-  trackingEndTime: '18:30',
-  trackingMode: 'interval',
-  trackingIntervalSeconds: 60,
-  offlineTrackingAllowed: true,
-};
+function formatCreatedDate(iso?: string): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
 
 export function UsersPage() {
-  const { can } = useAuth();
+  const { can, company } = useAuth();
   const { pushToast } = useToast();
 
   const [users, setUsers] = useState<SafeUser[]>([]);
   const [branches, setBranches] = useState<BranchDoc[]>([]);
   const [departments, setDepartments] = useState<DepartmentDoc[]>([]);
+  const [locations, setLocations] = useState<LocationDoc[]>([]);
+  const [forms, setForms] = useState<FormTemplateDoc[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -92,12 +65,11 @@ export function UsersPage() {
   // Multi-select for Bulk Config
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // 3-step Add/Edit Wizard Modal
+  // 4-step Add/Edit Wizard Modal
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<SafeUser | null>(null);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
-  const [form, setForm] = useState<UserFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [wizardServerError, setWizardServerError] = useState<string | null>(null);
 
   // Bulk Config Modal
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -108,7 +80,6 @@ export function UsersPage() {
   const [bulkTrackingEnabled, setBulkTrackingEnabled] = useState(true);
   const [bulkInterval, setBulkInterval] = useState(60);
   const [bulkMode, setBulkMode] = useState<TrackingMode>('interval');
-  const [bulkRadius, setBulkRadius] = useState(300);
 
   // Generated PIN result modal
   const [pinModal, setPinModal] = useState<{ userName: string; pin: string } | null>(null);
@@ -124,14 +95,18 @@ export function UsersPage() {
       if (departmentFilter) params.set('department', departmentFilter);
       if (deviceFilter) params.set('deviceSetupStatus', deviceFilter);
 
-      const [uRes, bRes, dRes] = await Promise.all([
+      const [uRes, bRes, dRes, lRes, fRes] = await Promise.all([
         apiRequest<{ data: SafeUser[] }>(`/api/users?${params.toString()}`),
         apiRequest<{ data: BranchDoc[] }>('/api/branches'),
         apiRequest<{ data: DepartmentDoc[] }>('/api/departments'),
+        apiRequest<{ data: LocationDoc[] }>('/api/locations').catch(() => ({ data: [] })),
+        apiRequest<{ data: FormTemplateDoc[] }>('/api/forms').catch(() => ({ data: [] })),
       ]);
       setUsers(uRes.data);
       setBranches(bRes.data);
       setDepartments(dRes.data);
+      setLocations(lRes.data);
+      setForms(fRes.data);
     } catch (err) {
       pushToast(err instanceof ApiError ? err.message : 'Failed to load users', 'error');
     } finally {
@@ -145,92 +120,21 @@ export function UsersPage() {
 
   const openCreateWizard = () => {
     setEditingUser(null);
-    const defaultBranch = branches[0];
-    setForm({
-      ...EMPTY_FORM,
-      branchId: defaultBranch?._id ?? '',
-      departmentId: departments[0]?._id ?? '',
-      attendanceLat: defaultBranch ? String(defaultBranch.latitude) : '12.9716',
-      attendanceLng: defaultBranch ? String(defaultBranch.longitude) : '77.5946',
-      attendanceRadius: defaultBranch?.radiusMeters ?? 300,
-    });
-    setWizardStep(1);
+    setWizardServerError(null);
     setWizardOpen(true);
   };
 
   const openEditWizard = (u: SafeUser) => {
     setEditingUser(u);
-    setForm({
-      name: u.name,
-      email: u.email,
-      phone: u.phone,
-      password: '',
-      role: u.role,
-      reportingTo: u.reportingTo ?? '',
-      branchId: u.branchId ?? '',
-      departmentId: u.departmentId ?? '',
-      employeeCode: u.employeeCode,
-      jobTitle: u.jobTitle,
-      joiningDate: u.joiningDate || new Date().toISOString().slice(0, 10),
-      employmentType: u.employmentType,
-      status: u.status,
-      attendanceMethod: u.config.attendanceMethod,
-      attendanceLat: u.config.attendanceLocation ? String(u.config.attendanceLocation.lat) : '',
-      attendanceLng: u.config.attendanceLocation ? String(u.config.attendanceLocation.lng) : '',
-      attendanceRadius: u.config.attendanceLocation?.radiusMeters ?? 300,
-      workStartTime: u.config.workStartTime,
-      workEndTime: u.config.workEndTime,
-      trackingEnabled: u.config.trackingEnabled,
-      trackingStartTime: u.config.trackingStartTime,
-      trackingEndTime: u.config.trackingEndTime,
-      trackingMode: u.config.trackingMode,
-      trackingIntervalSeconds: u.config.trackingIntervalSeconds,
-      offlineTrackingAllowed: u.config.offlineTrackingAllowed,
-    });
-    setWizardStep(1);
+    setWizardServerError(null);
     setWizardOpen(true);
   };
 
-  const handleSaveUser = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleWizardSubmit = async (payload: Record<string, unknown>) => {
     setSaving(true);
+    setWizardServerError(null);
     try {
-      const latNum = Number(form.attendanceLat);
-      const lngNum = Number(form.attendanceLng);
-      const attendanceLocation =
-        form.attendanceLat && form.attendanceLng && !Number.isNaN(latNum) && !Number.isNaN(lngNum)
-          ? { lat: latNum, lng: lngNum, radiusMeters: Number(form.attendanceRadius) || 300 }
-          : null;
-
-      const payload: Record<string, unknown> = {
-        name: form.name.trim(),
-        email: form.email.trim(),
-        phone: form.phone.trim(),
-        role: form.role,
-        reportingTo: form.reportingTo || null,
-        branchId: form.branchId || null,
-        departmentId: form.departmentId || null,
-        employeeCode: form.employeeCode.trim(),
-        jobTitle: form.jobTitle.trim(),
-        joiningDate: form.joiningDate,
-        employmentType: form.employmentType,
-        status: form.status,
-        config: {
-          attendanceMethod: form.attendanceMethod,
-          attendanceLocation,
-          workStartTime: form.workStartTime,
-          workEndTime: form.workEndTime,
-          trackingEnabled: form.trackingEnabled,
-          trackingStartTime: form.trackingStartTime,
-          trackingEndTime: form.trackingEndTime,
-          trackingMode: form.trackingMode,
-          trackingIntervalSeconds: Number(form.trackingIntervalSeconds) || 60,
-          offlineTrackingAllowed: form.offlineTrackingAllowed,
-        },
-      };
-
       if (!editingUser) {
-        payload.password = form.password;
         const created = await apiRequest<{ user: SafeUser; generatedDevicePin: string }>(
           '/api/users',
           {
@@ -242,19 +146,18 @@ export function UsersPage() {
         setWizardOpen(false);
         setPinModal({ userName: created.user.name, pin: created.generatedDevicePin });
       } else {
-        if (form.password.trim()) {
-          payload.password = form.password.trim();
-        }
-        await apiRequest(`/api/users/${editingUser._id}`, {
+        const updated = await apiRequest<SafeUser>(`/api/users/${editingUser._id}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
-        pushToast(`Updated ${form.name}`, 'success');
+        pushToast(`Updated ${updated?.name || editingUser.name}`, 'success');
         setWizardOpen(false);
       }
       await loadData();
     } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Could not save user', 'error');
+      const msg = err instanceof ApiError ? err.message : 'Could not save user';
+      setWizardServerError(msg);
+      pushToast(msg, 'error');
     } finally {
       setSaving(false);
     }
@@ -335,9 +238,10 @@ export function UsersPage() {
   const canEditUsers = can('users', 'edit');
   const canCreateUsers = can('users', 'create');
   const canDeleteUsers = can('users', 'delete');
+  const totalColCount = canEditUsers ? 11 : 10;
 
   return (
-    <div className="space-y-5 max-w-[1400px] mx-auto">
+    <div className="space-y-5 max-w-[1440px] mx-auto">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -370,6 +274,7 @@ export function UsersPage() {
           {canCreateUsers && (
             <button
               type="button"
+              data-testid="add-user-btn"
               onClick={openCreateWizard}
               className="btn-primary-glass rounded-full px-5 py-2.5 text-sm font-bold flex items-center gap-2 min-h-[44px] cursor-pointer whitespace-nowrap"
             >
@@ -388,7 +293,7 @@ export function UsersPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, email, or code..."
+            placeholder="Search name, mobile, email, or Employee ID..."
             aria-label="Search users"
             className="glass-input w-full rounded-full pl-10 pr-4 py-2 text-sm min-h-[40px]"
           />
@@ -416,7 +321,7 @@ export function UsersPage() {
           <option value="super_admin">Super Admin</option>
           <option value="admin">Admin</option>
           <option value="manager">Manager</option>
-          <option value="employee">Employee</option>
+          <option value="employee">User</option>
         </select>
 
         <select
@@ -463,35 +368,38 @@ export function UsersPage() {
       {/* Users Glass Table */}
       <div className="glass-panel rounded-[26px] overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse" data-testid="users-table">
             <thead>
-              <tr className="border-b border-slate-900/10 dark:border-white/12 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <tr className="border-b border-slate-900/10 dark:border-white/12 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300">
                 {canEditUsers && (
-                  <th className="py-3.5 pl-5 pr-2 w-10">
+                  <th className="py-3 pl-2.5 pr-1 w-7">
                     <span className="sr-only">Select</span>
                   </th>
                 )}
-                <th className="py-3.5 px-4">Employee</th>
-                <th className="py-3.5 px-3">Role &amp; Manager</th>
-                <th className="py-3.5 px-3">Branch / Dept</th>
-                <th className="py-3.5 px-3">Attendance &amp; GPS</th>
-                <th className="py-3.5 px-3">Device</th>
-                <th className="py-3.5 px-3">Status</th>
-                <th className="py-3.5 pl-3 pr-5 text-right">Actions</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Name</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">User Type</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Phone</th>
+                <th className="py-3 px-1.5 leading-tight max-w-[92px]">Reporting Manager</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Device</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Location</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Department</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Status</th>
+                <th className="py-3 px-1.5 whitespace-nowrap">Created On</th>
+                <th className="py-3 pl-1.5 pr-2.5 text-right whitespace-nowrap">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-900/6 dark:divide-white/8 text-sm">
+            <tbody className="divide-y divide-slate-900/6 dark:divide-white/8 text-[11px]">
               {loading ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i}>
-                    <td colSpan={8} className="p-4">
+                    <td colSpan={totalColCount} className="p-4">
                       <div className="h-12 rounded-xl glass-skeleton" />
                     </td>
                   </tr>
                 ))
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-14 text-center text-slate-500 dark:text-slate-400">
+                  <td colSpan={totalColCount} className="py-14 text-center text-slate-500 dark:text-slate-400">
                     No users match the current filter criteria.
                   </td>
                 </tr>
@@ -510,95 +418,117 @@ export function UsersPage() {
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                       : 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-400/30';
 
+                  const typeBadge =
+                    u.userType === 'office'
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                      : u.userType === 'vehicle'
+                        ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30'
+                        : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30';
+
                   return (
                     <tr
                       key={u._id}
+                      data-testid={`user-row-${u.employeeCode || u._id}`}
                       className="hover:bg-white/40 dark:hover:bg-white/6 transition-colors"
                     >
                       {canEditUsers && (
-                        <td className="py-3.5 pl-5 pr-2">
+                        <td className="py-2.5 pl-2.5 pr-1">
                           <input
                             type="checkbox"
                             checked={isSelected}
                             onChange={() => toggleSelect(u._id)}
                             aria-label={`Select ${u.name}`}
-                            className="w-4 h-4 accent-indigo-500 rounded cursor-pointer"
+                            className="w-3.5 h-3.5 accent-indigo-500 rounded cursor-pointer"
                           />
                         </td>
                       )}
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-3">
+                      <td className="py-2.5 px-1.5">
+                        <div className="flex items-center gap-1.5">
                           <AvatarCircle name={u.name} size="sm" />
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white truncate">
+                            <div
+                              className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-[114px]"
+                              title={u.name}
+                            >
                               {u.name}
                             </div>
-                            <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                              {u.email} · <span className="font-mono-tabular">{u.employeeCode}</span>
+                            <div
+                              className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[114px]"
+                              title={`${u.employeeCode}${u.email ? ` · ${u.email}` : ''}`}
+                            >
+                              <span className="font-mono-tabular">{u.employeeCode}</span>
+                              {u.email ? ` · ${u.email}` : ''}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3.5 px-3">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 capitalize">
-                          {u.jobTitle || u.role.replace('_', ' ')}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {u.reportingToName ? `Reports to ${u.reportingToName}` : 'Top-level'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-3">
-                        <div className="text-slate-800 dark:text-slate-200 font-medium">
-                          {u.branchName || '—'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {u.departmentName || '—'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-3">
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          {u.config.attendanceMethod}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                          {u.config.trackingEnabled
-                            ? `GPS ${u.config.trackingIntervalSeconds}s`
-                            : 'Tracking off'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${deviceBadge}`}
+                          className={`inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${typeBadge}`}
                         >
-                          <Smartphone className="w-3 h-3 shrink-0" />
+                          {formatUserTypeLabel(u.userType)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-1.5 whitespace-nowrap font-mono-tabular text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                        {u.phone}
+                      </td>
+                      <td className="py-2.5 px-1.5 text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        <span className="block truncate max-w-[90px]" title={u.reportingToName || 'Top-level'}>
+                          {u.reportingToName || 'Top-level'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${deviceBadge}`}
+                        >
+                          <Smartphone className="w-2.5 h-2.5 shrink-0" />
                           {u.deviceSetupStatus === 'reset-requested'
                             ? 'Reset Req'
                             : u.deviceSetupStatus}
                         </span>
                         {u.pendingDeviceId && (
-                          <div className="text-[11px] font-mono-tabular text-rose-500 dark:text-rose-300 mt-1">
-                            New: {u.pendingDeviceId}
+                          <div
+                            className="text-[9.5px] font-mono-tabular text-rose-500 dark:text-rose-300 mt-0.5 truncate max-w-[82px]"
+                            title={`New device: ${u.pendingDeviceId}`}
+                          >
+                            {u.pendingDeviceId}
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-3">
+                      <td className="py-2.5 px-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         <span
-                          className={`inline-flex px-2.5 py-1 rounded-full text-xs font-semibold border capitalize ${statusBadge}`}
+                          className="block truncate max-w-[98px]"
+                          title={u.workLocationName || u.branchName || '—'}
+                        >
+                          {u.workLocationName || u.branchName || '—'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-1.5 text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        <span className="block truncate max-w-[84px]" title={u.departmentName || '—'}>
+                          {u.departmentName || '—'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-semibold border capitalize ${statusBadge}`}
                         >
                           {u.status}
                         </span>
                       </td>
-                      <td className="py-3.5 pl-3 pr-5">
-                        <div className="flex items-center justify-end gap-1.5">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap text-[10.5px] font-mono-tabular text-slate-600 dark:text-slate-400">
+                        {formatCreatedDate(u.createdAt)}
+                      </td>
+                      <td className="py-2.5 pl-1.5 pr-2.5 whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
                           {canEditUsers && u.deviceSetupStatus === 'reset-requested' && (
                             <button
                               type="button"
                               onClick={() => handleApproveDevice(u)}
                               aria-label={`Approve device for ${u.name}`}
                               title="Approve pending device change"
-                              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-xs font-bold flex items-center gap-1 cursor-pointer min-h-[34px]"
+                              className="p-1.5 rounded-lg bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
                             >
                               <ShieldCheck className="w-3.5 h-3.5" />
-                              <span>Approve</span>
                             </button>
                           )}
                           {canEditUsers && (
@@ -607,7 +537,7 @@ export function UsersPage() {
                               onClick={() => handleResetPin(u)}
                               aria-label={`Reset device PIN for ${u.name}`}
                               title="Generate / Reset Device PIN"
-                              className="p-2 rounded-xl btn-secondary-glass min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer"
+                              className="p-1.5 rounded-lg btn-secondary-glass min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
                             >
                               <KeyRound className="w-3.5 h-3.5" />
                             </button>
@@ -618,7 +548,7 @@ export function UsersPage() {
                               onClick={() => openEditWizard(u)}
                               aria-label={`Edit ${u.name}`}
                               title="Edit user"
-                              className="p-2 rounded-xl btn-secondary-glass min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer"
+                              className="p-1.5 rounded-lg btn-secondary-glass min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -629,7 +559,7 @@ export function UsersPage() {
                               onClick={() => handleDeactivate(u)}
                               aria-label={`Deactivate ${u.name}`}
                               title="Deactivate user (keeps history)"
-                              className="p-2 rounded-xl btn-secondary-glass hover:text-rose-500 min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer"
+                              className="p-1.5 rounded-lg btn-secondary-glass hover:text-rose-500 min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
                             >
                               <UserX className="w-3.5 h-3.5" />
                             </button>
@@ -645,421 +575,59 @@ export function UsersPage() {
         </div>
       </div>
 
-      {/* 3-Step Add / Edit User Modal */}
-      <GlassModal
+      {/* 4-Step Add / Edit User Wizard Modal */}
+      <UserWizardModal
         open={wizardOpen}
+        editingUser={editingUser}
+        branches={branches}
+        locations={locations}
+        departments={departments}
+        managers={managerOptions}
+        forms={forms}
+        companyTimezone={company?.timezone || 'Asia/Kolkata'}
+        saving={saving}
+        serverError={wizardServerError}
         onClose={() => setWizardOpen(false)}
-        title={editingUser ? `Edit ${editingUser.name}` : 'Add New User'}
-        subtitle="Complete all 3 configuration steps"
-      >
-        {/* Stepper */}
-        <div className="grid grid-cols-3 gap-2 mb-6">
-          {[
-            { num: 1 as const, label: '1. Info' },
-            { num: 2 as const, label: '2. Attendance & Tracking' },
-            { num: 3 as const, label: '3. Others' },
-          ].map((s) => (
-            <button
-              key={s.num}
-              type="button"
-              onClick={() => setWizardStep(s.num)}
-              className={`rounded-2xl py-2.5 px-3 text-xs font-bold transition-all cursor-pointer min-h-[40px] ${
-                wizardStep === s.num
-                  ? 'nav-pill-active'
-                  : 'btn-secondary-glass text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
+        onSubmit={handleWizardSubmit}
+      />
 
-        <form onSubmit={handleSaveUser} className="space-y-4">
-          {wizardStep === 1 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  placeholder="Ravi Kumar"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Work Email *</label>
-                <input
-                  type="email"
-                  required
-                  value={form.email}
-                  onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  placeholder="ravi@company.com"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Phone *</label>
-                <input
-                  type="tel"
-                  required
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  placeholder="+919800001122"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">
-                  {editingUser ? 'New Password (optional)' : 'Initial Password *'}
-                </label>
-                <input
-                  type="password"
-                  required={!editingUser}
-                  minLength={6}
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  placeholder="Min 6 characters"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Role</label>
-                <select
-                  value={form.role}
-                  onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="employee">Employee (Field Staff)</option>
-                  <option value="manager">Manager</option>
-                  <option value="admin">Admin</option>
-                  <option value="super_admin">Super Admin</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Reporting Manager</label>
-                <select
-                  value={form.reportingTo}
-                  onChange={(e) => setForm({ ...form, reportingTo: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="">None (Top level)</option>
-                  {managerOptions
-                    .filter((m) => m._id !== editingUser?._id)
-                    .map((m) => (
-                      <option key={m._id} value={m._id}>
-                        {m.name} ({m.role.replace('_', ' ')})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Branch</label>
-                <select
-                  value={form.branchId}
-                  onChange={(e) => {
-                    const bId = e.target.value;
-                    const br = branches.find((b) => b._id === bId);
-                    setForm({
-                      ...form,
-                      branchId: bId,
-                      attendanceLat: br ? String(br.latitude) : form.attendanceLat,
-                      attendanceLng: br ? String(br.longitude) : form.attendanceLng,
-                      attendanceRadius: br?.radiusMeters ?? form.attendanceRadius,
-                    });
-                  }}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="">Unassigned</option>
-                  {branches.map((b) => (
-                    <option key={b._id} value={b._id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Department</label>
-                <select
-                  value={form.departmentId}
-                  onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="">Unassigned</option>
-                  {departments.map((d) => (
-                    <option key={d._id} value={d._id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          )}
-
-          {wizardStep === 2 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Attendance Method</label>
-                  <select
-                    value={form.attendanceMethod}
-                    onChange={(e) =>
-                      setForm({ ...form, attendanceMethod: e.target.value as AttendanceMethod })
-                    }
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  >
-                    <option value="location-restricted">Location Restricted (Geofence)</option>
-                    <option value="non-restricted">Non-Restricted (Anywhere)</option>
-                    <option value="face">Face Recognition (Stored for Phase 2)</option>
-                    <option value="qr">QR Code (Stored for Phase 2)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Geofence Radius (m)</label>
-                  <input
-                    type="number"
-                    min={20}
-                    max={50000}
-                    value={form.attendanceRadius}
-                    onChange={(e) =>
-                      setForm({ ...form, attendanceRadius: Number(e.target.value) })
-                    }
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Attendance Lat</label>
-                  <input
-                    type="text"
-                    value={form.attendanceLat}
-                    onChange={(e) => setForm({ ...form, attendanceLat: e.target.value })}
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Attendance Lng</label>
-                  <input
-                    type="text"
-                    value={form.attendanceLng}
-                    onChange={(e) => setForm({ ...form, attendanceLng: e.target.value })}
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Work Start Time</label>
-                  <input
-                    type="time"
-                    value={form.workStartTime}
-                    onChange={(e) => setForm({ ...form, workStartTime: e.target.value })}
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">Work End Time</label>
-                  <input
-                    type="time"
-                    value={form.workEndTime}
-                    onChange={(e) => setForm({ ...form, workEndTime: e.target.value })}
-                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-2xl p-4 bg-white/40 dark:bg-white/6 border border-slate-900/10 dark:border-white/12 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-sm font-bold">GPS Route Tracking</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      Collect GPS batches during active shift hours
-                    </div>
-                  </div>
-                  <AppleSwitch
-                    checked={form.trackingEnabled}
-                    onChange={(val) => setForm({ ...form, trackingEnabled: val })}
-                    label="Enable GPS route tracking"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Tracking Mode</label>
-                    <select
-                      value={form.trackingMode}
-                      onChange={(e) =>
-                        setForm({ ...form, trackingMode: e.target.value as TrackingMode })
-                      }
-                      className="glass-input w-full rounded-xl px-3 py-2 text-sm"
-                    >
-                      <option value="interval">Interval</option>
-                      <option value="continuous">Continuous</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Ping Interval (sec)</label>
-                    <input
-                      type="number"
-                      min={15}
-                      max={1800}
-                      value={form.trackingIntervalSeconds}
-                      onChange={(e) =>
-                        setForm({ ...form, trackingIntervalSeconds: Number(e.target.value) })
-                      }
-                      className="glass-input w-full rounded-xl px-3 py-2 text-sm font-mono-tabular"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <span className="text-xs font-semibold">Allow Offline GPS Batch Sync</span>
-                  <AppleSwitch
-                    checked={form.offlineTrackingAllowed}
-                    onChange={(val) => setForm({ ...form, offlineTrackingAllowed: val })}
-                    label="Allow offline tracking sync"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {wizardStep === 3 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Employee Code</label>
-                <input
-                  type="text"
-                  value={form.employeeCode}
-                  onChange={(e) => setForm({ ...form, employeeCode: e.target.value })}
-                  placeholder="Auto-generated if blank"
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Job Title</label>
-                <input
-                  type="text"
-                  value={form.jobTitle}
-                  onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
-                  placeholder="Field Technician"
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Joining Date</label>
-                <input
-                  type="date"
-                  value={form.joiningDate}
-                  onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono-tabular"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Employment Type</label>
-                <select
-                  value={form.employmentType}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      employmentType: e.target.value as UserFormState['employmentType'],
-                    })
-                  }
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="field-agent">Field Agent</option>
-                  <option value="full-time">Full-Time</option>
-                  <option value="part-time">Part-Time</option>
-                  <option value="contract">Contract</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Account Status</label>
-                <select
-                  value={form.status}
-                  onChange={(e) =>
-                    setForm({ ...form, status: e.target.value as UserFormState['status'] })
-                  }
-                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
-                  <option value="suspended">Suspended</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between pt-4 border-t border-slate-900/10 dark:border-white/12">
-            <div>
-              {wizardStep > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setWizardStep((s) => (s - 1) as 1 | 2 | 3)}
-                  className="btn-secondary-glass rounded-full px-5 py-2.5 text-sm font-semibold cursor-pointer min-h-[42px]"
-                >
-                  Back
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2.5">
-              {wizardStep < 3 ? (
-                <button
-                  type="button"
-                  onClick={() => setWizardStep((s) => (s + 1) as 1 | 2 | 3)}
-                  className="btn-primary-glass rounded-full px-6 py-2.5 text-sm font-bold cursor-pointer min-h-[42px]"
-                >
-                  Next Step
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="btn-primary-glass rounded-full px-6 py-2.5 text-sm font-bold cursor-pointer min-h-[42px]"
-                >
-                  {saving ? 'Saving...' : editingUser ? 'Save Changes' : 'Create User'}
-                </button>
-              )}
-            </div>
-          </div>
-        </form>
-      </GlassModal>
-
-      {/* Bulk Configuration Modal */}
+      {/* Bulk Config Modal */}
       <GlassModal
         open={bulkOpen}
         onClose={() => setBulkOpen(false)}
-        title="Bulk Attendance & Tracking Config"
-        subtitle="Apply one configuration across selected users, a branch, or a department"
+        title="Bulk Attendance & GPS Configuration"
+        subtitle="Apply standard field configuration across multiple employees at once"
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleBulkSubmit} className="space-y-4">
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: 'selected', label: `Selected (${selectedIds.length})` },
-                { id: 'branch', label: 'By Branch' },
-                { id: 'department', label: 'By Dept' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setBulkScope(tab.id)}
-                className={`rounded-xl py-2 text-xs font-bold cursor-pointer min-h-[40px] ${
-                  bulkScope === tab.id ? 'nav-pill-active' : 'btn-secondary-glass'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">Target Scope</label>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { id: 'selected' as const, label: `Selected (${selectedIds.length})` },
+                { id: 'branch' as const, label: 'By Branch' },
+                { id: 'department' as const, label: 'By Dept' },
+              ].map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setBulkScope(sc.id)}
+                  className={`rounded-xl py-2 text-xs font-bold cursor-pointer ${
+                    bulkScope === sc.id ? 'nav-pill-active' : 'btn-secondary-glass'
+                  }`}
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {bulkScope === 'branch' && (
             <div>
-              <label className="block text-xs font-semibold mb-1">Target Branch</label>
+              <label className="block text-xs font-semibold mb-1.5">Select Branch</label>
               <select
                 value={bulkBranchId}
                 onChange={(e) => setBulkBranchId(e.target.value)}
-                required
                 className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               >
                 {branches.map((b) => (
@@ -1073,11 +641,10 @@ export function UsersPage() {
 
           {bulkScope === 'department' && (
             <div>
-              <label className="block text-xs font-semibold mb-1">Target Department</label>
+              <label className="block text-xs font-semibold mb-1.5">Select Department</label>
               <select
                 value={bulkDeptId}
                 onChange={(e) => setBulkDeptId(e.target.value)}
-                required
                 className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               >
                 {departments.map((d) => (
@@ -1090,7 +657,7 @@ export function UsersPage() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Attendance Method</label>
+            <label className="block text-xs font-semibold mb-1.5">Attendance Method</label>
             <select
               value={bulkMethod}
               onChange={(e) => setBulkMethod(e.target.value as AttendanceMethod)}
@@ -1098,23 +665,23 @@ export function UsersPage() {
             >
               <option value="location-restricted">Location Restricted</option>
               <option value="non-restricted">Non-Restricted</option>
-              <option value="face">Face (Phase 2)</option>
-              <option value="qr">QR (Phase 2)</option>
+              <option value="face">Face</option>
+              <option value="qr">QR</option>
             </select>
           </div>
 
-          <div className="flex items-center justify-between py-1">
-            <span className="text-sm font-semibold">Enable GPS Tracking</span>
+          <div className="flex items-center justify-between rounded-2xl p-3.5 bg-white/40 dark:bg-white/6 border border-slate-900/10 dark:border-white/12">
+            <span className="text-xs font-bold">Enable GPS Route Tracking</span>
             <AppleSwitch
               checked={bulkTrackingEnabled}
               onChange={setBulkTrackingEnabled}
-              label="Bulk enable tracking"
+              label="Bulk enable GPS tracking"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Tracking Mode</label>
+              <label className="block text-xs font-semibold mb-1.5">Tracking Mode</label>
               <select
                 value={bulkMode}
                 onChange={(e) => setBulkMode(e.target.value as TrackingMode)}
@@ -1125,7 +692,7 @@ export function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Interval (sec)</label>
+              <label className="block text-xs font-semibold mb-1.5">Ping Interval (sec)</label>
               <input
                 type="number"
                 min={15}
@@ -1137,26 +704,17 @@ export function UsersPage() {
             </div>
           </div>
 
-          <div className="hidden">
-            <input
-              type="number"
-              value={bulkRadius}
-              onChange={(e) => setBulkRadius(Number(e.target.value))}
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-3">
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-900/10 dark:border-white/12">
             <button
               type="button"
               onClick={() => setBulkOpen(false)}
-              className="btn-secondary-glass rounded-full px-5 py-2.5 text-sm font-semibold cursor-pointer"
+              className="btn-secondary-glass rounded-full px-5 py-2 text-xs font-semibold cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={bulkScope === 'selected' && selectedIds.length === 0}
-              className="btn-primary-glass rounded-full px-6 py-2.5 text-sm font-bold cursor-pointer"
+              className="btn-primary-glass rounded-full px-6 py-2 text-xs font-bold cursor-pointer"
             >
               Apply Bulk Config
             </button>
@@ -1164,28 +722,26 @@ export function UsersPage() {
         </form>
       </GlassModal>
 
-      {/* One-time Device PIN Display Modal */}
+      {/* Generated Device PIN Modal */}
       <GlassModal
         open={Boolean(pinModal)}
         onClose={() => setPinModal(null)}
-        title="Device Binding PIN"
-        subtitle="Share this one-time PIN securely with the employee for mobile registration"
+        title="One-Time Device Binding PIN"
         maxWidth="max-w-md"
       >
         {pinModal && (
           <div className="text-center space-y-4 py-2">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-500">
-              <CheckCircle2 className="w-6 h-6" />
+            <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6 text-emerald-500" />
             </div>
-            <div className="text-sm text-slate-600 dark:text-slate-300">
-              Device PIN for <strong className="text-slate-900 dark:text-white">{pinModal.userName}</strong>
-            </div>
-            <div className="font-mono-tabular text-4xl font-extrabold tracking-[0.28em] py-4 rounded-2xl bg-slate-900/5 dark:bg-white/10 border border-slate-900/10 dark:border-white/15 text-indigo-600 dark:text-indigo-300">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Share this one-time PIN with{' '}
+              <span className="font-bold text-slate-900 dark:text-white">{pinModal.userName}</span>{' '}
+              to bind their FieldTrack mobile device.
+            </p>
+            <div className="text-4xl font-extrabold font-mono-tabular tracking-[0.28em] py-4 rounded-2xl bg-indigo-500/15 border border-indigo-400/35 text-indigo-700 dark:text-indigo-200">
               {pinModal.pin}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              The PIN is stored hashed on the server and cannot be viewed again after closing.
-            </p>
             <button
               type="button"
               onClick={() => setPinModal(null)}

@@ -13,8 +13,22 @@ import {
 import type { UserConfig, UserDoc } from '../types';
 import { formatDateInTimezone } from '../utils/geo';
 import { canAccessUser, getAccessibleUserIds } from '../utils/permissions';
+import {
+  combineCountryCodeAndPhone,
+  isValidPhoneNumber,
+  phonesMatch,
+} from '../utils/phone';
 
 export const usersRouter = Router();
+
+const meetingNotesSchema = z
+  .object({
+    loginFormId: z.string().nullable().optional().default(null),
+    checkinFormId: z.string().nullable().optional().default(null),
+    checkoutFormId: z.string().nullable().optional().default(null),
+    logoutFormId: z.string().nullable().optional().default(null),
+  })
+  .optional();
 
 const userConfigSchema = z.object({
   attendanceMethod: z.enum(['location-restricted', 'non-restricted', 'face', 'qr']).optional(),
@@ -26,6 +40,7 @@ const userConfigSchema = z.object({
     })
     .nullable()
     .optional(),
+  attendanceLocationId: z.string().nullable().optional(),
   workStartTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
   workEndTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
   workDays: z.array(z.number().int().min(0).max(6)).optional(),
@@ -35,32 +50,124 @@ const userConfigSchema = z.object({
   trackingMode: z.enum(['interval', 'continuous']).optional(),
   trackingIntervalSeconds: z.number().int().min(10).max(3600).optional(),
   offlineTrackingAllowed: z.boolean().optional(),
+  workLocationConfig: z.enum(['fixed', 'flexible', 'auto-geofence']).optional(),
+  attendanceCapturing: z.enum(['self', 'manager']).optional(),
+  workingHoursLabel: z.string().trim().max(80).optional(),
+  timezone: z.string().trim().max(60).optional(),
+  selfieAttendance: z.boolean().optional(),
+  faceAttendance: z.boolean().optional(),
+  deviceBinding: z.boolean().optional(),
+  workOffline: z.boolean().optional(),
+  markAbsentIfNotCheckedIn: z.boolean().optional(),
+  multipleCheckinCheckout: z.boolean().optional(),
+  trackLocationFrequencyMinutes: z.number().min(1).max(120).optional(),
+  trackBatteryLevel: z.boolean().optional(),
+  screenshotTracking: z.boolean().optional(),
+  trackAppActivity: z.boolean().optional(),
+  allowMockLocation: z.boolean().optional(),
+  trackLocationAccuracy: z.boolean().optional(),
+  leaveBalancePolicy: z.string().trim().max(120).optional(),
+  locationRadiusMeters: z.number().min(20).max(50000).optional(),
+  hideClients: z.boolean().optional(),
+  notifyOnLoginLogout: z.boolean().optional(),
+  allowAddNotes: z.boolean().optional(),
+  allowAddClient: z.boolean().optional(),
+  allowAddProduct: z.boolean().optional(),
+  meetingNotes: meetingNotesSchema,
 });
 
-const createUserSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  email: z.string().trim().email(),
-  phone: z.string().trim().min(7).max(20),
-  password: z.string().min(6).max(128),
-  role: z.enum(['super_admin', 'admin', 'manager', 'employee']).default('employee'),
-  reportingTo: z.string().nullable().optional().default(null),
-  branchId: z.string().nullable().optional().default(null),
-  departmentId: z.string().nullable().optional().default(null),
-  employeeCode: z.string().trim().max(40).optional().default(''),
-  jobTitle: z.string().trim().max(100).optional().default(''),
-  joiningDate: z.string().trim().max(20).optional().default(() => new Date().toISOString().slice(0, 10)),
-  employmentType: z
-    .enum(['full-time', 'part-time', 'contract', 'field-agent'])
-    .optional()
-    .default('field-agent'),
-  status: z.enum(['active', 'inactive', 'suspended']).optional().default('active'),
+const optionalEmailSchema = z
+  .string()
+  .trim()
+  .refine((val) => val === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val), {
+    message: 'Enter a valid email address.',
+  });
+
+const createUserSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    firstName: z.string().trim().min(1).max(80).optional(),
+    lastName: z.string().trim().max(80).optional().default(''),
+    email: optionalEmailSchema.optional().default(''),
+    countryCode: z.string().trim().max(8).optional().default('+91'),
+    phone: z.string().trim().min(7).max(24),
+    password: z.string().min(6).max(128),
+    role: z.enum(['super_admin', 'admin', 'manager', 'employee']).default('employee'),
+    userType: z.enum(['on-field', 'office', 'vehicle']).optional().default('on-field'),
+    reportingTo: z.string().nullable().optional().default(null),
+    branchId: z.string().nullable().optional().default(null),
+    workLocationId: z.string().nullable().optional().default(null),
+    workLocationType: z.enum(['branch', 'location']).nullable().optional().default(null),
+    departmentId: z.string().nullable().optional().default(null),
+    employeeCode: z.string().trim().max(40).optional().default(''),
+    jobTitle: z.string().trim().max(100).optional().default(''),
+    joiningDate: z
+      .string()
+      .trim()
+      .max(20)
+      .optional()
+      .default(() => new Date().toISOString().slice(0, 10)),
+    employmentType: z
+      .enum(['full-time', 'part-time', 'contract', 'field-agent'])
+      .optional()
+      .default('full-time'),
+    status: z.enum(['active', 'inactive', 'suspended']).optional().default('active'),
+    devicePin: z.string().regex(/^\d{4,6}$/).optional(),
+    config: userConfigSchema.optional(),
+  })
+  .refine((d) => Boolean((d.name && d.name.trim()) || (d.firstName && d.firstName.trim())), {
+    message: 'First Name or Name is required.',
+  });
+
+const updateUserSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  firstName: z.string().trim().min(1).max(80).optional(),
+  lastName: z.string().trim().max(80).optional(),
+  email: optionalEmailSchema.optional(),
+  countryCode: z.string().trim().max(8).optional(),
+  phone: z.string().trim().min(7).max(24).optional(),
+  password: z.string().min(6).max(128).optional(),
+  role: z.enum(['super_admin', 'admin', 'manager', 'employee']).optional(),
+  userType: z.enum(['on-field', 'office', 'vehicle']).optional(),
+  reportingTo: z.string().nullable().optional(),
+  branchId: z.string().nullable().optional(),
+  workLocationId: z.string().nullable().optional(),
+  workLocationType: z.enum(['branch', 'location']).nullable().optional(),
+  departmentId: z.string().nullable().optional(),
+  employeeCode: z.string().trim().max(40).optional(),
+  jobTitle: z.string().trim().max(100).optional(),
+  joiningDate: z.string().trim().max(20).optional(),
+  employmentType: z.enum(['full-time', 'part-time', 'contract', 'field-agent']).optional(),
+  status: z.enum(['active', 'inactive', 'suspended']).optional(),
   devicePin: z.string().regex(/^\d{4,6}$/).optional(),
   config: userConfigSchema.optional(),
 });
 
-const updateUserSchema = createUserSchema.partial().omit({ password: true }).extend({
-  password: z.string().min(6).max(128).optional(),
-});
+function syncDerivedConfigFields(cfg: UserConfig): UserConfig {
+  const next: UserConfig = { ...cfg };
+  if (typeof next.trackLocationFrequencyMinutes === 'number' && next.trackLocationFrequencyMinutes > 0) {
+    next.trackingIntervalSeconds = Math.round(next.trackLocationFrequencyMinutes * 60);
+  }
+  if (typeof next.workOffline === 'boolean') {
+    next.offlineTrackingAllowed = next.workOffline;
+  }
+  if (next.faceAttendance) {
+    next.attendanceMethod = 'face';
+  } else if (next.workLocationConfig === 'flexible') {
+    next.attendanceMethod = 'non-restricted';
+  } else if (next.workLocationConfig === 'fixed' || next.workLocationConfig === 'auto-geofence') {
+    if (next.attendanceMethod !== 'qr') {
+      next.attendanceMethod = 'location-restricted';
+    }
+  }
+  if (next.attendanceLocation && typeof next.locationRadiusMeters === 'number' && next.locationRadiusMeters >= 20) {
+    next.attendanceLocation = {
+      ...next.attendanceLocation,
+      radiusMeters: next.locationRadiusMeters,
+    };
+  }
+  return next;
+}
 
 usersRouter.use(requireAuth, requireAdminPanelAccess);
 
@@ -186,19 +293,29 @@ usersRouter.get('/', requirePermission('users', 'view'), async (req, res) => {
   });
 
   const branches = await db.find('branches', (b) => b.companyId === companyId);
+  const locations = await db.find('locations', (l) => l.companyId === companyId);
   const departments = await db.find('departments', (d) => d.companyId === companyId);
   const branchMap = new Map(branches.map((b) => [b._id, b.name]));
+  const locationMap = new Map(locations.map((l) => [l._id, l.name]));
   const deptMap = new Map(departments.map((d) => [d._id, d.name]));
   const userNameMap = new Map(companyUsers.map((u) => [u._id, u.name]));
 
   const total = filtered.length;
   const start = (page - 1) * limit;
-  const items = filtered.slice(start, start + limit).map((u) => ({
-    ...sanitizeUserForClient(u),
-    branchName: u.branchId ? branchMap.get(u.branchId) ?? null : null,
-    departmentName: u.departmentId ? deptMap.get(u.departmentId) ?? null : null,
-    reportingToName: u.reportingTo ? userNameMap.get(u.reportingTo) ?? null : null,
-  }));
+  const items = filtered.slice(start, start + limit).map((u) => {
+    const branchName = u.branchId ? branchMap.get(u.branchId) ?? null : null;
+    const savedLocId = u.workLocationId || u.config?.attendanceLocationId || null;
+    const workLocationName =
+      (savedLocId ? locationMap.get(savedLocId) ?? branchMap.get(savedLocId) ?? null : null) ||
+      branchName;
+    return {
+      ...sanitizeUserForClient(u),
+      branchName,
+      workLocationName,
+      departmentName: u.departmentId ? deptMap.get(u.departmentId) ?? null : null,
+      reportingToName: u.reportingTo ? userNameMap.get(u.reportingTo) ?? null : null,
+    };
+  });
 
   res.json({
     data: items,
@@ -221,20 +338,84 @@ usersRouter.post('/', requirePermission('users', 'create'), async (req, res) => 
 
   const companyId = req.auth!.companyId;
   const data = parsed.data;
-  const emailLower = data.email.toLowerCase();
+  const emailLower = (data.email ?? '').trim().toLowerCase();
+  const countryCode = (data.countryCode || '+91').trim();
+  const normalizedPhone = combineCountryCodeAndPhone(countryCode, data.phone);
 
-  const dup = await db.findOne(
-    'users',
-    (u) => u.companyId === companyId && u.email.toLowerCase() === emailLower
-  );
-  if (dup) {
-    res.status(409).json({ error: 'A user with this email already exists in your company.' });
+  if (!isValidPhoneNumber(normalizedPhone, countryCode)) {
+    res.status(400).json({ error: 'Please enter a valid mobile number.' });
     return;
   }
 
+  const companyUsers = await db.find('users', (u) => u.companyId === companyId);
+
+  // Enforce unique normalized phone globally across login accounts (and within company)
+  const dupPhone = await db.findOne('users', (u) => phonesMatch(u.phone, normalizedPhone));
+  if (dupPhone) {
+    res.status(409).json({
+      error: 'A user with this mobile number already exists.',
+      field: 'phone',
+    });
+    return;
+  }
+
+  if (emailLower) {
+    const dupEmail = companyUsers.find(
+      (u) => Boolean(u.email) && u.email.toLowerCase() === emailLower
+    );
+    if (dupEmail) {
+      res.status(409).json({
+        error: 'A user with this email already exists in your company.',
+        field: 'email',
+      });
+      return;
+    }
+  }
+
+  const requestedCode = data.employeeCode.trim();
+  const employeeCode =
+    requestedCode || `FT-${String(companyUsers.length + 101).padStart(3, '0')}`;
+  if (requestedCode) {
+    const dupCode = companyUsers.find(
+      (u) => Boolean(u.employeeCode) && u.employeeCode.toLowerCase() === requestedCode.toLowerCase()
+    );
+    if (dupCode) {
+      res.status(409).json({
+        error: `Employee ID "${requestedCode}" is already assigned to another user.`,
+        field: 'employeeCode',
+      });
+      return;
+    }
+  }
+
+  // Resolve branchId / workLocationId cleanly
+  let resolvedBranchId: string | null = data.branchId || null;
+  let resolvedWorkLocationId: string | null = data.workLocationId || null;
+  let resolvedWorkLocationType: 'branch' | 'location' | null = data.workLocationType || null;
+  let resolvedAttendanceLocationId: string | null = data.config?.attendanceLocationId ?? null;
+
+  if (resolvedWorkLocationId) {
+    const asBranch = await db.findById('branches', resolvedWorkLocationId);
+    if (asBranch && asBranch.companyId === companyId) {
+      resolvedBranchId = asBranch._id;
+      resolvedWorkLocationType = 'branch';
+    } else {
+      const asLocation = await db.findById('locations', resolvedWorkLocationId);
+      if (!asLocation || asLocation.companyId !== companyId) {
+        res.status(400).json({ error: 'Invalid work location for this company.' });
+        return;
+      }
+      resolvedAttendanceLocationId = asLocation._id;
+      resolvedWorkLocationType = 'location';
+    }
+  } else if (resolvedBranchId) {
+    resolvedWorkLocationId = resolvedBranchId;
+    resolvedWorkLocationType = 'branch';
+  }
+
   // Validate foreign references stay within the same company
-  if (data.branchId) {
-    const b = await db.findById('branches', data.branchId);
+  if (resolvedBranchId) {
+    const b = await db.findById('branches', resolvedBranchId);
     if (!b || b.companyId !== companyId) {
       res.status(400).json({ error: 'Invalid branchId for this company.' });
       return;
@@ -256,9 +437,9 @@ usersRouter.post('/', requirePermission('users', 'create'), async (req, res) => 
   }
 
   const company = await db.findById('companies', companyId);
-  const branch = data.branchId ? await db.findById('branches', data.branchId) : null;
+  const branch = resolvedBranchId ? await db.findById('branches', resolvedBranchId) : null;
 
-  const mergedConfig: UserConfig = {
+  let mergedConfig: UserConfig = {
     ...(company?.defaultUserSettings ?? {
       attendanceMethod: 'location-restricted',
       attendanceLocation: null,
@@ -285,24 +466,53 @@ usersRouter.post('/', requirePermission('users', 'create'), async (req, res) => 
         }
       : {}),
     ...(data.config ?? {}),
+    attendanceLocationId: resolvedAttendanceLocationId,
   };
+
+  if (mergedConfig.attendanceLocationId) {
+    const savedLoc = await db.findById('locations', mergedConfig.attendanceLocationId);
+    if (!savedLoc || savedLoc.companyId !== companyId) {
+      res.status(400).json({ error: 'Invalid attendanceLocationId for this company.' });
+      return;
+    }
+    mergedConfig.attendanceLocation = {
+      lat: savedLoc.latitude,
+      lng: savedLoc.longitude,
+      radiusMeters: mergedConfig.locationRadiusMeters ?? savedLoc.radiusMeters,
+    };
+  }
+
+  mergedConfig = syncDerivedConfigFields(mergedConfig);
+
+  const firstName = (data.firstName ?? data.name?.split(/\s+/)[0] ?? '').trim();
+  const lastName = (
+    data.lastName !== undefined
+      ? data.lastName
+      : data.name
+        ? data.name.split(/\s+/).slice(1).join(' ')
+        : ''
+  ).trim();
+  const fullName = (data.name && data.name.trim()) || [firstName, lastName].filter(Boolean).join(' ');
 
   const passwordHash = await bcrypt.hash(data.password, 10);
   const generatedPin = data.devicePin || String(crypto.randomInt(1000, 9999));
   const devicePinHash = await bcrypt.hash(generatedPin, 10);
 
-  const companyUsers = await db.find('users', (u) => u.companyId === companyId);
-  const employeeCode = data.employeeCode || `FT-${String(companyUsers.length + 101).padStart(3, '0')}`;
-
   const created = await db.insert('users', {
     companyId,
-    name: data.name,
+    name: fullName,
+    firstName,
+    lastName,
     email: emailLower,
-    phone: data.phone,
+    phone: normalizedPhone,
+    countryCode,
     passwordHash,
     role: data.role,
+    userType: data.userType,
     reportingTo: data.reportingTo || null,
-    branchId: data.branchId || null,
+    branchId: resolvedBranchId,
+    workLocationId: resolvedWorkLocationId,
+    workLocationType: resolvedWorkLocationType,
     departmentId: data.departmentId || null,
     employeeCode,
     jobTitle: data.jobTitle,
@@ -325,7 +535,10 @@ usersRouter.post('/', requirePermission('users', 'create'), async (req, res) => 
     entityId: created._id,
     afterSummary: {
       name: created.name,
+      phone: created.phone,
       email: created.email,
+      employeeCode: created.employeeCode,
+      userType: created.userType,
       role: created.role,
       attendanceMethod: created.config.attendanceMethod,
     },
@@ -377,12 +590,26 @@ usersRouter.post('/bulk-config', requirePermission('users', 'edit'), async (req,
     return;
   }
 
+  const resolvedBulkConfig = { ...config };
+  if (resolvedBulkConfig.attendanceLocationId) {
+    const savedLoc = await db.findById('locations', resolvedBulkConfig.attendanceLocationId);
+    if (!savedLoc || savedLoc.companyId !== companyId) {
+      res.status(400).json({ error: 'Invalid attendanceLocationId for this company.' });
+      return;
+    }
+    resolvedBulkConfig.attendanceLocation = {
+      lat: savedLoc.latitude,
+      lng: savedLoc.longitude,
+      radiusMeters: savedLoc.radiusMeters,
+    };
+  }
+
   let updatedCount = 0;
   for (const target of targets) {
     await db.updateById('users', target._id, {
       config: {
         ...target.config,
-        ...config,
+        ...resolvedBulkConfig,
       },
     });
     updatedCount++;
@@ -404,13 +631,26 @@ usersRouter.post('/bulk-config', requirePermission('users', 'edit'), async (req,
 
 // GET /api/users/:id
 usersRouter.get('/:id', requirePermission('users', 'view'), async (req, res) => {
-  const companyUsers = await db.find('users', (u) => u.companyId === req.auth!.companyId);
+  const companyId = req.auth!.companyId;
+  const companyUsers = await db.find('users', (u) => u.companyId === companyId);
   const target = companyUsers.find((u) => u._id === req.params.id);
   if (!target || !canAccessUser(req.auth!, target, companyUsers)) {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
-  res.json(sanitizeUserForClient(target));
+  const branch = target.branchId ? await db.findById('branches', target.branchId) : null;
+  const savedLocId = target.workLocationId || target.config?.attendanceLocationId || null;
+  const savedLoc = savedLocId ? await db.findById('locations', savedLocId) : null;
+  const dept = target.departmentId ? await db.findById('departments', target.departmentId) : null;
+  const mgr = target.reportingTo ? companyUsers.find((u) => u._id === target.reportingTo) : null;
+
+  res.json({
+    ...sanitizeUserForClient(target),
+    branchName: branch?.name ?? null,
+    workLocationName: savedLoc?.name ?? branch?.name ?? null,
+    departmentName: dept?.name ?? null,
+    reportingToName: mgr?.name ?? null,
+  });
 });
 
 // PUT /api/users/:id
@@ -428,16 +668,85 @@ usersRouter.put('/:id', requirePermission('users', 'edit'), async (req, res) => 
     return;
   }
 
+  const companyUsers = await db.find('users', (u) => u.companyId === companyId);
   const patch: Partial<UserDoc> = {};
   const d = parsed.data;
-  if (d.name !== undefined) patch.name = d.name;
-  if (d.email !== undefined) patch.email = d.email.toLowerCase();
-  if (d.phone !== undefined) patch.phone = d.phone;
+
+  if (d.firstName !== undefined) patch.firstName = d.firstName;
+  if (d.lastName !== undefined) patch.lastName = d.lastName;
+  if (d.name !== undefined) {
+    patch.name = d.name;
+  } else if (d.firstName !== undefined || d.lastName !== undefined) {
+    const fn = d.firstName ?? existing.firstName ?? existing.name.split(/\s+/)[0] ?? '';
+    const ln = d.lastName ?? existing.lastName ?? '';
+    patch.name = [fn, ln].filter(Boolean).join(' ').trim();
+  }
+
+  if (d.email !== undefined) {
+    const emailLower = d.email.trim().toLowerCase();
+    if (emailLower) {
+      const dupEmail = companyUsers.find(
+        (u) => u._id !== existing._id && Boolean(u.email) && u.email.toLowerCase() === emailLower
+      );
+      if (dupEmail) {
+        res.status(409).json({
+          error: 'A user with this email already exists in your company.',
+          field: 'email',
+        });
+        return;
+      }
+    }
+    patch.email = emailLower;
+  }
+
+  if (d.countryCode !== undefined) patch.countryCode = d.countryCode;
+
+  if (d.phone !== undefined) {
+    const cc = d.countryCode ?? existing.countryCode ?? '+91';
+    const normalizedPhone = combineCountryCodeAndPhone(cc, d.phone);
+    if (!isValidPhoneNumber(normalizedPhone, cc)) {
+      res.status(400).json({ error: 'Please enter a valid mobile number.' });
+      return;
+    }
+    const dupPhone = await db.findOne(
+      'users',
+      (u) => u._id !== existing._id && phonesMatch(u.phone, normalizedPhone)
+    );
+    if (dupPhone) {
+      res.status(409).json({
+        error: 'A user with this mobile number already exists.',
+        field: 'phone',
+      });
+      return;
+    }
+    patch.phone = normalizedPhone;
+  }
+
+  if (d.employeeCode !== undefined) {
+    const trimmedCode = d.employeeCode.trim();
+    if (trimmedCode) {
+      const dupCode = companyUsers.find(
+        (u) =>
+          u._id !== existing._id &&
+          Boolean(u.employeeCode) &&
+          u.employeeCode.toLowerCase() === trimmedCode.toLowerCase()
+      );
+      if (dupCode) {
+        res.status(409).json({
+          error: `Employee ID "${trimmedCode}" is already assigned to another user.`,
+          field: 'employeeCode',
+        });
+        return;
+      }
+    }
+    patch.employeeCode = trimmedCode;
+  }
+
   if (d.role !== undefined) patch.role = d.role;
+  if (d.userType !== undefined) patch.userType = d.userType;
   if (d.reportingTo !== undefined) patch.reportingTo = d.reportingTo === existing._id ? null : d.reportingTo;
   if (d.branchId !== undefined) patch.branchId = d.branchId;
   if (d.departmentId !== undefined) patch.departmentId = d.departmentId;
-  if (d.employeeCode !== undefined) patch.employeeCode = d.employeeCode;
   if (d.jobTitle !== undefined) patch.jobTitle = d.jobTitle;
   if (d.joiningDate !== undefined) patch.joiningDate = d.joiningDate;
   if (d.employmentType !== undefined) patch.employmentType = d.employmentType;
@@ -445,11 +754,61 @@ usersRouter.put('/:id', requirePermission('users', 'edit'), async (req, res) => 
   if (d.password) {
     patch.passwordHash = await bcrypt.hash(d.password, 10);
   }
-  if (d.config) {
-    patch.config = {
+
+  let resolvedSavedLocId: string | null | undefined = d.config?.attendanceLocationId;
+  if (d.workLocationId !== undefined) {
+    patch.workLocationId = d.workLocationId;
+    if (d.workLocationId) {
+      const asBranch = await db.findById('branches', d.workLocationId);
+      if (asBranch && asBranch.companyId === companyId) {
+        patch.branchId = asBranch._id;
+        patch.workLocationType = 'branch';
+        resolvedSavedLocId = null;
+      } else {
+        const asLoc = await db.findById('locations', d.workLocationId);
+        if (!asLoc || asLoc.companyId !== companyId) {
+          res.status(400).json({ error: 'Invalid work location for this company.' });
+          return;
+        }
+        patch.workLocationType = 'location';
+        resolvedSavedLocId = asLoc._id;
+      }
+    } else {
+      patch.workLocationType = null;
+    }
+  }
+
+  if (d.config || resolvedSavedLocId !== undefined || patch.branchId !== undefined) {
+    let nextConfig: UserConfig = {
       ...existing.config,
-      ...d.config,
+      ...(d.config ?? {}),
     };
+    if (resolvedSavedLocId !== undefined) {
+      nextConfig.attendanceLocationId = resolvedSavedLocId;
+    }
+    if (nextConfig.attendanceLocationId) {
+      const savedLoc = await db.findById('locations', nextConfig.attendanceLocationId);
+      if (!savedLoc || savedLoc.companyId !== companyId) {
+        res.status(400).json({ error: 'Invalid attendanceLocationId for this company.' });
+        return;
+      }
+      nextConfig.attendanceLocation = {
+        lat: savedLoc.latitude,
+        lng: savedLoc.longitude,
+        radiusMeters: nextConfig.locationRadiusMeters ?? savedLoc.radiusMeters,
+      };
+    } else if (patch.branchId) {
+      const br = await db.findById('branches', patch.branchId);
+      if (br && br.companyId === companyId) {
+        nextConfig.attendanceLocation = {
+          lat: br.latitude,
+          lng: br.longitude,
+          radiusMeters: nextConfig.locationRadiusMeters ?? br.radiusMeters,
+        };
+      }
+    }
+    nextConfig = syncDerivedConfigFields(nextConfig);
+    patch.config = nextConfig;
   }
 
   const updated = await db.updateById('users', existing._id, patch);
@@ -463,12 +822,14 @@ usersRouter.put('/:id', requirePermission('users', 'edit'), async (req, res) => 
     entityId: existing._id,
     beforeSummary: {
       name: existing.name,
+      phone: existing.phone,
       role: existing.role,
       status: existing.status,
       attendanceMethod: existing.config.attendanceMethod,
     },
     afterSummary: {
       name: updated?.name,
+      phone: updated?.phone,
       role: updated?.role,
       status: updated?.status,
       attendanceMethod: updated?.config.attendanceMethod,

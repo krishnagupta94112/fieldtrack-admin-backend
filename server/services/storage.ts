@@ -13,14 +13,25 @@ export interface StoredFileResult {
 export interface StorageProvider {
   getUploadDir(): string;
   resolveSafeFilePath(filename: string): string | null;
-  saveBuffer(buffer: Buffer, originalName: string, mimeType: string): Promise<StoredFileResult>;
+  saveBuffer(
+    buffer: Buffer,
+    originalName: string,
+    mimeType: string,
+    prefix?: string
+  ): Promise<StoredFileResult>;
+  saveCsvReport(csvText: string, prefix: string): Promise<StoredFileResult>;
 }
 
-const ALLOWED_MIME_MAP: Record<string, string> = {
+const ALLOWED_IMAGE_MIME_MAP: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
+};
+
+const ALLOWED_ATTACHMENT_MIME_MAP: Record<string, string> = {
+  ...ALLOWED_IMAGE_MIME_MAP,
+  'application/pdf': '.pdf',
 };
 
 export class LocalDiskStorageProvider implements StorageProvider {
@@ -39,6 +50,9 @@ export class LocalDiskStorageProvider implements StorageProvider {
 
   public resolveSafeFilePath(filename: string): string | null {
     const sanitized = path.basename(filename);
+    if (!sanitized || sanitized.includes('..') || sanitized.startsWith('.')) {
+      return null;
+    }
     const resolved = path.resolve(this.baseDir, sanitized);
     if (!resolved.startsWith(this.baseDir + path.sep)) {
       return null;
@@ -49,13 +63,15 @@ export class LocalDiskStorageProvider implements StorageProvider {
   public async saveBuffer(
     buffer: Buffer,
     _originalName: string,
-    mimeType: string
+    mimeType: string,
+    prefix = 'visit'
   ): Promise<StoredFileResult> {
-    const ext = ALLOWED_MIME_MAP[mimeType.toLowerCase()];
+    const ext = ALLOWED_ATTACHMENT_MIME_MAP[mimeType.toLowerCase()];
     if (!ext) {
-      throw new Error('Unsupported file type. Only JPEG, PNG, and WebP images are allowed.');
+      throw new Error('Unsupported file type. Only JPEG, PNG, WebP images and PDF files are allowed.');
     }
-    const filename = `visit-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+    const safePrefix = prefix.replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'file';
+    const filename = `${safePrefix}-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
     const destPath = this.resolveSafeFilePath(filename);
     if (!destPath) {
       throw new Error('Invalid destination path.');
@@ -65,6 +81,23 @@ export class LocalDiskStorageProvider implements StorageProvider {
       filename,
       publicUrl: `/uploads/${filename}`,
       mimeType,
+      sizeBytes: buffer.length,
+    };
+  }
+
+  public async saveCsvReport(csvText: string, prefix: string): Promise<StoredFileResult> {
+    const safePrefix = prefix.replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || 'report';
+    const filename = `${safePrefix}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.csv`;
+    const destPath = this.resolveSafeFilePath(filename);
+    if (!destPath) {
+      throw new Error('Invalid destination path.');
+    }
+    const buffer = Buffer.from(csvText, 'utf-8');
+    fs.writeFileSync(destPath, buffer);
+    return {
+      filename,
+      publicUrl: `/uploads/${filename}`,
+      mimeType: 'text/csv',
       sizeBytes: buffer.length,
     };
   }
@@ -81,10 +114,40 @@ export const photoUploadMiddleware = multer({
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
-    if (ALLOWED_MIME_MAP[file.mimetype.toLowerCase()]) {
+    if (ALLOWED_IMAGE_MIME_MAP[file.mimetype.toLowerCase()]) {
       cb(null, true);
     } else {
       cb(new Error('Only JPEG, PNG, and WebP images are permitted (max 5MB).'));
+    }
+  },
+});
+
+export const attachmentUploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_ATTACHMENT_MIME_MAP[file.mimetype.toLowerCase()]) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only JPEG, PNG, WebP images and PDF attachments are permitted (max 5MB).'));
+    }
+  },
+});
+
+export const formFilesUploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    files: 8,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_ATTACHMENT_MIME_MAP[file.mimetype.toLowerCase()]) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only JPEG, PNG, WebP images and PDF files are permitted (max 5MB).'));
     }
   },
 });

@@ -4,12 +4,18 @@ import { AppShell } from './components/AppShell';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
+import { CustomersPage } from './pages/CustomersPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FormsPage } from './pages/FormsPage';
+import { LeavePage } from './pages/LeavePage';
+import { LocationsPage } from './pages/LocationsPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OrgStructurePage } from './pages/OrgStructurePage';
+import { ReimbursementPage } from './pages/ReimbursementPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TasksPage } from './pages/TasksPage';
 import { TrackingPage } from './pages/TrackingPage';
 import { UsersPage } from './pages/UsersPage';
 
@@ -51,6 +57,12 @@ function AppRoutes() {
         <Route path="/users" element={<UsersPage />} />
         <Route path="/org-structure" element={<OrgStructurePage />} />
         <Route path="/tracking" element={<TrackingPage />} />
+        <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/customers" element={<CustomersPage />} />
+        <Route path="/locations" element={<LocationsPage />} />
+        <Route path="/leave" element={<LeavePage />} />
+        <Route path="/reimbursement" element={<ReimbursementPage />} />
+        <Route path="/forms" element={<FormsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/notifications" element={<NotificationsPage />} />
