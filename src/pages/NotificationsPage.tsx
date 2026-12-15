@@ -11,6 +11,7 @@ import {
 import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, formatTimeInTz } from '../components/GlassUI';
 import { useAuth } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type { NotificationDoc } from '../../server/types';
 
@@ -33,24 +34,44 @@ export function NotificationsPage() {
     mock: true,
   });
 
-  const loadNotifications = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<{ data: NotificationDoc[]; unreadCount: number }>(
-        '/api/notifications'
-      );
-      setItems(res.data);
-      setUnreadNotifications(res.unreadCount);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load notifications', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [pushToast, setUnreadNotifications]);
+  const loadNotifications = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const res = await apiRequest<{ data: NotificationDoc[]; unreadCount: number }>(
+          '/api/notifications'
+        );
+        setItems(res.data);
+        setUnreadNotifications(res.unreadCount);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load notifications', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [pushToast, setUnreadNotifications]
+  );
 
   useEffect(() => {
-    loadNotifications();
+    void loadNotifications();
   }, [loadNotifications]);
+
+  useRealtimeSubscription(
+    ['notification'],
+    () => {
+      void loadNotifications({ silent: true });
+    },
+    () => {
+      void loadNotifications({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadNotifications({ silent: true });
+  }, true);
 
   const markRead = async (n: NotificationDoc) => {
     if (!n.isRead) {

@@ -13,6 +13,7 @@ import {
 import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, AvatarCircle, GlassModal } from '../components/GlassUI';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type { LeaveRequestDoc, LeaveTypeDoc } from '../../server/types';
 
@@ -102,36 +103,56 @@ export function LeavePage() {
   const canCreate = can('leave', 'create');
   const canDelete = can('leave', 'delete');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (statusFilter) params.set('status', statusFilter);
-      if (kindFilter) params.set('kind', kindFilter);
-      if (userFilter) params.set('userId', userFilter);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (statusFilter) params.set('status', statusFilter);
+        if (kindFilter) params.set('kind', kindFilter);
+        if (userFilter) params.set('userId', userFilter);
 
-      const [reqRes, balRes, typesRes, uRes] = await Promise.all([
-        apiRequest<{ data: EnrichedLeaveRequest[] }>(`/api/leave/requests?${params.toString()}`),
-        apiRequest<{ year: number; leaveTypes: LeaveTypeDoc[]; data: EmployeeBalanceRow[] }>(
-          `/api/leave/balances?year=${year}`
-        ),
-        apiRequest<{ data: LeaveTypeDoc[] }>('/api/leave/types'),
-        apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
-      ]);
-      setRequests(reqRes.data);
-      setBalanceRows(balRes.data);
-      setLeaveTypes(typesRes.data);
-      setUsers(uRes.data);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load leave records', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, kindFilter, userFilter, year, pushToast]);
+        const [reqRes, balRes, typesRes, uRes] = await Promise.all([
+          apiRequest<{ data: EnrichedLeaveRequest[] }>(`/api/leave/requests?${params.toString()}`),
+          apiRequest<{ year: number; leaveTypes: LeaveTypeDoc[]; data: EmployeeBalanceRow[] }>(
+            `/api/leave/balances?year=${year}`
+          ),
+          apiRequest<{ data: LeaveTypeDoc[] }>('/api/leave/types'),
+          apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
+        ]);
+        setRequests(reqRes.data);
+        setBalanceRows(balRes.data);
+        setLeaveTypes(typesRes.data);
+        setUsers(uRes.data);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load leave records', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [statusFilter, kindFilter, userFilter, year, pushToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useRealtimeSubscription(
+    ['leave'],
+    () => {
+      void loadData({ silent: true });
+    },
+    () => {
+      void loadData({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadData({ silent: true });
+  }, true);
 
   const handleDecision = async (e: React.FormEvent) => {
     e.preventDefault();

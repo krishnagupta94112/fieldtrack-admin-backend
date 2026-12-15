@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -18,6 +18,7 @@ import {
 import { apiRequest } from '../api/client';
 import { AvatarCircle, formatTimeInTz } from '../components/GlassUI';
 import { useAuth } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 
 interface DashboardData {
   date: string;
@@ -287,24 +288,46 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const loadDashboard = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await apiRequest<DashboardData>(
+          `/api/dashboard?date=${encodeURIComponent(date)}`
+        );
+        setData(res);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Failed to load dashboard.');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [date]
+  );
+
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    apiRequest<DashboardData>(`/api/dashboard?date=${encodeURIComponent(date)}`)
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Failed to load dashboard.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [date]);
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  useRealtimeSubscription(
+    ['attendance', 'visit', 'task', 'customer', 'leave', 'reimbursement', 'location', 'user', 'notification'],
+    () => {
+      void loadDashboard({ silent: true });
+    },
+    () => {
+      void loadDashboard({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadDashboard({ silent: true });
+  }, true);
 
   return (
     <div className="space-y-6 max-w-[1400px] mx-auto">

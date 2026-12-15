@@ -21,7 +21,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 
 export function LoginPage() {
-  const { login, registerCompany } = useAuth();
+  const { login, registerCompany, sessionExpiredMessage, clearSessionExpiredMessage } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { pushToast } = useToast();
   const navigate = useNavigate();
@@ -44,6 +44,7 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    clearSessionExpiredMessage();
     setSubmitting(true);
 
     try {
@@ -144,6 +145,16 @@ export function LoginPage() {
               : 'Set up your organization and first Super Admin'}
           </p>
         </div>
+
+        {sessionExpiredMessage && !errorMsg && (
+          <div
+            role="alert"
+            data-testid="session-expired-banner"
+            className="mb-5 rounded-2xl px-4 py-3 text-sm font-medium bg-amber-500/15 border border-amber-500/35 text-amber-800 dark:text-amber-200"
+          >
+            {sessionExpiredMessage}
+          </div>
+        )}
 
         {errorMsg && (
           <div

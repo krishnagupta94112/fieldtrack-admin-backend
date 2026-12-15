@@ -14,6 +14,7 @@ import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, GlassModal, formatTimeInTz } from '../components/GlassUI';
 import { MapPinPicker } from '../components/MapPinPicker';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type {
   AttendanceMethod,
@@ -89,8 +90,23 @@ export function SettingsPage() {
   }, [can, pushToast]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
+
+  // Keep branches synced live without clobbering unsaved company profile edits
+  useRealtimeSubscription(
+    ['branch'],
+    () => {
+      apiRequest<{ data: BranchDoc[] }>('/api/branches')
+        .then((bRes) => setBranches(bRes.data))
+        .catch(() => {});
+    },
+    () => {
+      apiRequest<{ data: BranchDoc[] }>('/api/branches')
+        .then((bRes) => setBranches(bRes.data))
+        .catch(() => {});
+    }
+  );
 
   const handleSaveCompany = async () => {
     if (!companyData) return;

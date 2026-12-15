@@ -19,6 +19,7 @@ import {
 import { ApiError, apiRequest } from '../api/client';
 import { AvatarCircle, GlassModal, formatTimeInTz } from '../components/GlassUI';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type {
   CustomerDoc,
@@ -108,37 +109,57 @@ export function TasksPage() {
     ? company.customTaskTypes
     : ['visit', 'meeting', 'delivery', 'service', 'other'];
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (assigneeFilter) params.set('assignee', assigneeFilter);
-      if (statusFilter) params.set('status', statusFilter);
-      if (priorityFilter) params.set('priority', priorityFilter);
-      if (typeFilter) params.set('taskType', typeFilter);
-      if (dueDateFilter) params.set('dueDate', dueDateFilter);
+  const loadAll = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (search.trim()) params.set('search', search.trim());
+        if (assigneeFilter) params.set('assignee', assigneeFilter);
+        if (statusFilter) params.set('status', statusFilter);
+        if (priorityFilter) params.set('priority', priorityFilter);
+        if (typeFilter) params.set('taskType', typeFilter);
+        if (dueDateFilter) params.set('dueDate', dueDateFilter);
 
-      const [tRes, uRes, cRes, lRes] = await Promise.all([
-        apiRequest<{ data: EnrichedTask[] }>(`/api/tasks?${params.toString()}`),
-        apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
-        apiRequest<{ data: CustomerDoc[] }>('/api/customers'),
-        apiRequest<{ data: LocationDoc[] }>('/api/locations'),
-      ]);
-      setTasks(tRes.data);
-      setUsers(uRes.data.filter((u) => u.status === 'active'));
-      setCustomers(cRes.data);
-      setLocations(lRes.data);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load tasks', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, assigneeFilter, statusFilter, priorityFilter, typeFilter, dueDateFilter, pushToast]);
+        const [tRes, uRes, cRes, lRes] = await Promise.all([
+          apiRequest<{ data: EnrichedTask[] }>(`/api/tasks?${params.toString()}`),
+          apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
+          apiRequest<{ data: CustomerDoc[] }>('/api/customers'),
+          apiRequest<{ data: LocationDoc[] }>('/api/locations'),
+        ]);
+        setTasks(tRes.data);
+        setUsers(uRes.data.filter((u) => u.status === 'active'));
+        setCustomers(cRes.data);
+        setLocations(lRes.data);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load tasks', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [search, assigneeFilter, statusFilter, priorityFilter, typeFilter, dueDateFilter, pushToast]
+  );
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
+
+  useRealtimeSubscription(
+    ['task', 'customer'],
+    () => {
+      void loadAll({ silent: true });
+    },
+    () => {
+      void loadAll({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadAll({ silent: true });
+  }, true);
 
   const openCreate = (bulk = false) => {
     setEditingTask(null);

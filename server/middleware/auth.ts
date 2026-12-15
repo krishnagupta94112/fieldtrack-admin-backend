@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { db } from '../db/store';
 import type { AuditLogDoc, AuthContextPayload, Role, UserDoc } from '../types';
 import { hasPermission, type PermissionAction, type PermissionResource } from '../utils/permissions';
+import { parseJwtExpirySeconds } from '../utils/realtimeScope';
 
 declare global {
   namespace Express {
@@ -13,6 +14,8 @@ declare global {
     }
   }
 }
+
+export const SESSION_COOKIE_NAME = 'ft_session';
 
 // Ephemeral fallback only for dev/preview when JWT_SECRET is unset (never hardcoded)
 const FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
@@ -37,6 +40,100 @@ export function verifyAuthToken(token: string): AuthContextPayload {
     companyId: String(decoded.companyId),
     role: decoded.role as Role,
   };
+}
+
+export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAge = parseJwtExpirySeconds(process.env.JWT_EXPIRES_IN || '24h');
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAge}`,
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function extractAuthTokenFromRequest(
+  req: Request
+): { token: string; source: 'bearer' | 'cookie' } | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return { token, source: 'bearer' };
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim();
+  if (cookieToken) {
+    return { token: cookieToken, source: 'cookie' };
+  }
+  return null;
+}
+
+function hasValidCookieCsrfGuard(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  if (req.headers['x-requested-with'] === 'FieldTrack') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /**
@@ -70,16 +167,26 @@ export async function requireAuth(
   next: NextFunction
 ): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Authentication required. Provide Bearer token.' });
+    const extracted = extractAuthTokenFromRequest(req);
+    if (!extracted) {
+      res.status(401).json({
+        error: 'Authentication required. Provide Bearer token or valid session cookie.',
+        code: 'AUTH_REQUIRED',
+      });
       return;
     }
-    const token = authHeader.slice(7).trim();
-    const payload = verifyAuthToken(token);
+    if (extracted.source === 'cookie' && !hasValidCookieCsrfGuard(req)) {
+      res.status(403).json({
+        error: 'Cross-site request blocked. Missing FieldTrack CSRF header or same-origin header.',
+        code: 'CSRF_BLOCKED',
+      });
+      return;
+    }
+
+    const payload = verifyAuthToken(extracted.token);
     const user = await db.findById('users', payload.userId);
     if (!user || user.companyId !== payload.companyId) {
-      res.status(401).json({ error: 'Session is no longer valid.' });
+      res.status(401).json({ error: 'Session is no longer valid.', code: 'SESSION_EXPIRED' });
       return;
     }
     if (user.status !== 'active') {
@@ -96,7 +203,7 @@ export async function requireAuth(
     req.currentUser = user;
     next();
   } catch {
-    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    res.status(401).json({ error: 'Invalid or expired authentication token.', code: 'SESSION_EXPIRED' });
   }
 }
 

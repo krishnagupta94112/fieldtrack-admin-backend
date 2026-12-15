@@ -19,6 +19,7 @@ import { ApiError, apiRequest } from '../api/client';
 import { GlassModal, formatTimeInTz } from '../components/GlassUI';
 import { MapPinPicker } from '../components/MapPinPicker';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type { CustomerDoc, VisitDoc } from '../../server/types';
 
@@ -141,23 +142,21 @@ export function CustomersPage() {
     loadData();
   }, [loadData]);
 
-  // Real-time background sync so mobile-added or claimed customers appear automatically
-  useEffect(() => {
-    const refreshIfIdle = () => {
-      if (document.visibilityState !== 'visible') return;
-      if (modalOpen || importOpen || Boolean(historyModal)) return;
+  // Instant SSE updates (silently updates list behind open modals without resetting forms)
+  useRealtimeSubscription(
+    ['customer'],
+    () => {
       void loadData({ silent: true });
-    };
+    },
+    () => {
+      void loadData({ silent: true });
+    }
+  );
 
-    const intervalId = window.setInterval(refreshIfIdle, 10_000);
-    window.addEventListener('focus', refreshIfIdle);
-    document.addEventListener('visibilitychange', refreshIfIdle);
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', refreshIfIdle);
-      document.removeEventListener('visibilitychange', refreshIfIdle);
-    };
-  }, [loadData, modalOpen, importOpen, historyModal]);
+  // Fallback 15s polling ONLY when SSE stream is disconnected
+  useFallbackPolling(() => {
+    void loadData({ silent: true });
+  }, true);
 
   const openCreate = () => {
     setEditing(null);

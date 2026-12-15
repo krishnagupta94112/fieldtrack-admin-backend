@@ -4,14 +4,17 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { db } from '../db/store';
 import {
+  clearSessionCookie,
   recordAuditLog,
   requireAdminPanelAccess,
   requireAuth,
   requirePermission,
   sanitizeUserForClient,
+  setSessionCookie,
   signAuthToken,
 } from '../middleware/auth';
 import { ensureCompanyPhase2Defaults } from '../services/phase2Helpers';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import type { UserConfig } from '../types';
 import { ROLE_PERMISSION_MATRIX } from '../utils/permissions';
 import { isValidPhoneNumber, normalizePhoneNumber, phonesMatch } from '../utils/phone';
@@ -141,6 +144,8 @@ authCompanyRouter.post('/auth/register-company', authLimiter, async (req, res) =
     role: superAdmin.role,
   });
 
+  setSessionCookie(req, res, token);
+
   res.status(201).json({
     token,
     user: sanitizeUserForClient(superAdmin),
@@ -211,12 +216,19 @@ authCompanyRouter.post('/auth/login', authLimiter, async (req, res) => {
     role: user.role,
   });
 
+  setSessionCookie(req, res, token);
+
   res.json({
     token,
     user: sanitizeUserForClient(user),
     company,
     permissions: ROLE_PERMISSION_MATRIX[user.role].permissions,
   });
+});
+
+authCompanyRouter.post('/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true, message: 'Signed out successfully.' });
 });
 
 authCompanyRouter.get('/auth/me', requireAuth, async (req, res) => {
@@ -412,6 +424,13 @@ authCompanyRouter.post(
       entityId: created._id,
       afterSummary: { name: created.name, radiusMeters: created.radiusMeters },
     });
+    void emitRealtimeEvent({
+      entity: 'branch',
+      id: created._id,
+      action: 'created',
+      payload: { name: created.name, radiusMeters: created.radiusMeters },
+      audience: { companyId: req.auth!.companyId, companyWide: true },
+    });
     res.status(201).json(created);
   }
 );
@@ -443,6 +462,13 @@ authCompanyRouter.put(
       beforeSummary: { name: existing.name, radiusMeters: existing.radiusMeters },
       afterSummary: { name: updated?.name, radiusMeters: updated?.radiusMeters },
     });
+    void emitRealtimeEvent({
+      entity: 'branch',
+      id: existing._id,
+      action: 'updated',
+      payload: { name: updated?.name, radiusMeters: updated?.radiusMeters },
+      audience: { companyId: req.auth!.companyId, companyWide: true },
+    });
     res.json(updated);
   }
 );
@@ -467,6 +493,13 @@ authCompanyRouter.delete(
       entity: 'branch',
       entityId: existing._id,
       beforeSummary: { name: existing.name },
+    });
+    void emitRealtimeEvent({
+      entity: 'branch',
+      id: existing._id,
+      action: 'deleted',
+      payload: { name: existing.name },
+      audience: { companyId: req.auth!.companyId, companyWide: true },
     });
     res.json({ deleted: true });
   }

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
+import { FieldTrackLogo } from './components/GlassUI';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { RealtimeProvider } from './context/RealtimeContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { CustomersPage } from './pages/CustomersPage';
@@ -19,8 +21,26 @@ import { TasksPage } from './pages/TasksPage';
 import { TrackingPage } from './pages/TrackingPage';
 import { UsersPage } from './pages/UsersPage';
 
+function SessionRestoreScreen() {
+  return (
+    <div className="aurora-canvas min-h-screen flex items-center justify-center p-6">
+      <div className="glass-panel rounded-[26px] px-8 py-6 flex flex-col items-center gap-3 text-center">
+        <div className="w-12 h-12 rounded-2xl glass-card flex items-center justify-center animate-pulse">
+          <FieldTrackLogo size={28} />
+        </div>
+        <div className="text-sm font-bold text-slate-900 dark:text-white">
+          Restoring workspace...
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, authLoading } = useAuth();
+  if (authLoading) {
+    return <SessionRestoreScreen />;
+  }
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
@@ -28,7 +48,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, authLoading } = useAuth();
+  if (authLoading) {
+    return <SessionRestoreScreen />;
+  }
   if (isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }
@@ -101,9 +124,11 @@ export default function App() {
               </span>
             </div>
           )}
-          <BrowserRouter>
-            <AppRoutes />
-          </BrowserRouter>
+          <RealtimeProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </RealtimeProvider>
         </AuthProvider>
       </ToastProvider>
     </ThemeProvider>

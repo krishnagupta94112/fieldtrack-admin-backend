@@ -6,6 +6,7 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import type { AttendanceStatus } from '../types';
 import { analyzeLocationStream, formatDateInTimezone } from '../utils/geo';
 import { canAccessUser, getAccessibleUserIds } from '../utils/permissions';
@@ -34,6 +35,13 @@ adminDataRouter.post('/notifications/:id/read', async (req, res) => {
     return;
   }
   const updated = await db.updateById('notifications', notif._id, { isRead: true });
+  emitRealtimeEvent({
+    entity: 'notification',
+    id: notif._id,
+    action: 'updated',
+    payload: { isRead: true },
+    audience: { companyId, recipientUserIds: [userId] },
+  });
   res.json(updated);
 });
 
@@ -45,6 +53,15 @@ adminDataRouter.post('/notifications/read-all', async (req, res) => {
   );
   for (const n of unread) {
     await db.updateById('notifications', n._id, { isRead: true });
+  }
+  if (unread.length > 0) {
+    emitRealtimeEvent({
+      entity: 'notification',
+      id: 'all',
+      action: 'updated',
+      payload: { markedRead: unread.length },
+      audience: { companyId, recipientUserIds: [userId] },
+    });
   }
   res.json({ markedRead: unread.length });
 });
@@ -594,6 +611,22 @@ adminDataRouter.post(
       afterSummary: { approvalStatus: 'approved' },
     });
 
+    emitRealtimeEvent({
+      entity: 'visit',
+      id: visit._id,
+      action: 'approved',
+      payload: {
+        userId: visit.userId,
+        customerName: visit.customerName,
+        approvalStatus: 'approved',
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [visit.userId],
+        recipientUserIds: [visit.userId],
+      },
+    });
+
     res.json({ visit: updated });
   }
 );
@@ -630,6 +663,22 @@ adminDataRouter.post(
       entityId: visit._id,
       beforeSummary: { approvalStatus: visit.approvalStatus },
       afterSummary: { approvalStatus: 'rejected' },
+    });
+
+    emitRealtimeEvent({
+      entity: 'visit',
+      id: visit._id,
+      action: 'rejected',
+      payload: {
+        userId: visit.userId,
+        customerName: visit.customerName,
+        approvalStatus: 'rejected',
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [visit.userId],
+        recipientUserIds: [visit.userId],
+      },
     });
 
     res.json({ visit: updated });

@@ -13,6 +13,7 @@ import {
   ensureUserLeaveBalances,
   notifyUsers,
 } from '../services/phase2Helpers';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import { getAccessibleUserIds } from '../utils/permissions';
 import {
   canDeductLeaveBalance,
@@ -317,6 +318,24 @@ leaveReimbursementRouter.post('/leave/requests/:id/approve', requirePermission('
     afterSummary: { status: 'approved', fromDate: request.fromDate, toDate: request.toDate, daysCount: request.daysCount },
   });
 
+  emitRealtimeEvent({
+    entity: 'leave',
+    id: request._id,
+    action: 'approved',
+    payload: {
+      userId: request.userId,
+      kind: request.kind,
+      fromDate: request.fromDate,
+      toDate: request.toDate,
+      status: 'approved',
+    },
+    audience: {
+      companyId,
+      subjectUserIds: [request.userId],
+      recipientUserIds: [request.userId],
+    },
+  });
+
   res.json({ request: updated });
 });
 
@@ -372,6 +391,24 @@ leaveReimbursementRouter.post('/leave/requests/:id/reject', requirePermission('l
     entityId: request._id,
     beforeSummary: { status: 'pending' },
     afterSummary: { status: 'rejected', decisionNote },
+  });
+
+  emitRealtimeEvent({
+    entity: 'leave',
+    id: request._id,
+    action: 'rejected',
+    payload: {
+      userId: request.userId,
+      kind: request.kind,
+      fromDate: request.fromDate,
+      toDate: request.toDate,
+      status: 'rejected',
+    },
+    audience: {
+      companyId,
+      subjectUserIds: [request.userId],
+      recipientUserIds: [request.userId],
+    },
   });
 
   res.json({ request: updated });
@@ -622,6 +659,22 @@ leaveReimbursementRouter.post(
       beforeSummary: { status: 'pending', amount: claim.amount },
       afterSummary: { status: 'approved', amount: claim.amount },
     });
+    emitRealtimeEvent({
+      entity: 'reimbursement',
+      id: claim._id,
+      action: 'approved',
+      payload: {
+        userId: claim.userId,
+        amount: claim.amount,
+        date: claim.date,
+        status: 'approved',
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [claim.userId],
+        recipientUserIds: [claim.userId],
+      },
+    });
     res.json({ claim: updated });
   }
 );
@@ -668,6 +721,22 @@ leaveReimbursementRouter.post(
       beforeSummary: { status: 'pending' },
       afterSummary: { status: 'rejected', decisionNote },
     });
+    emitRealtimeEvent({
+      entity: 'reimbursement',
+      id: claim._id,
+      action: 'rejected',
+      payload: {
+        userId: claim.userId,
+        amount: claim.amount,
+        date: claim.date,
+        status: 'rejected',
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [claim.userId],
+        recipientUserIds: [claim.userId],
+      },
+    });
     res.json({ claim: updated });
   }
 );
@@ -710,6 +779,22 @@ leaveReimbursementRouter.post(
       entityId: claim._id,
       beforeSummary: { status: 'approved' },
       afterSummary: { status: 'paid', amount: claim.amount },
+    });
+    emitRealtimeEvent({
+      entity: 'reimbursement',
+      id: claim._id,
+      action: 'paid',
+      payload: {
+        userId: claim.userId,
+        amount: claim.amount,
+        date: claim.date,
+        status: 'paid',
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [claim.userId],
+        recipientUserIds: [claim.userId],
+      },
     });
     res.json({ claim: updated });
   }

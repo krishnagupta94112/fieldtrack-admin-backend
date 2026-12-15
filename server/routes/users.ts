@@ -10,6 +10,7 @@ import {
   requirePermission,
   sanitizeUserForClient,
 } from '../middleware/auth';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import type { UserConfig, UserDoc } from '../types';
 import { formatDateInTimezone } from '../utils/geo';
 import { canAccessUser, getAccessibleUserIds } from '../utils/permissions';
@@ -544,6 +545,18 @@ usersRouter.post('/', requirePermission('users', 'create'), async (req, res) => 
     },
   });
 
+  emitRealtimeEvent({
+    entity: 'user',
+    id: created._id,
+    action: 'created',
+    payload: { name: created.name, role: created.role, status: created.status },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: [created._id],
+    },
+  });
+
   res.status(201).json({
     user: sanitizeUserForClient(created),
     generatedDevicePin: generatedPin,
@@ -624,6 +637,18 @@ usersRouter.post('/bulk-config', requirePermission('users', 'edit'), async (req,
     entityId: `${updatedCount}-users`,
     beforeSummary: { targetCount: updatedCount, filter: filter ?? null },
     afterSummary: config as Record<string, unknown>,
+  });
+
+  emitRealtimeEvent({
+    entity: 'user',
+    id: 'bulk-config',
+    action: 'updated',
+    payload: { updatedCount },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: targets.map((t) => t._id),
+    },
   });
 
   res.json({ updatedCount, appliedConfig: config });
@@ -836,6 +861,22 @@ usersRouter.put('/:id', requirePermission('users', 'edit'), async (req, res) => 
     },
   });
 
+  emitRealtimeEvent({
+    entity: 'user',
+    id: existing._id,
+    action: 'updated',
+    payload: {
+      name: updated?.name ?? existing.name,
+      role: updated?.role ?? existing.role,
+      status: updated?.status ?? existing.status,
+    },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: [existing._id],
+    },
+  });
+
   res.json(updated ? sanitizeUserForClient(updated) : null);
 });
 
@@ -863,6 +904,18 @@ usersRouter.delete('/:id', requirePermission('users', 'delete'), async (req, res
     entityId: existing._id,
     beforeSummary: { status: existing.status },
     afterSummary: { status: 'inactive', historyPreserved: true },
+  });
+
+  emitRealtimeEvent({
+    entity: 'user',
+    id: existing._id,
+    action: 'deleted',
+    payload: { name: existing.name, status: 'inactive' },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: [existing._id],
+    },
   });
 
   res.json({ deactivated: true, user: updated ? sanitizeUserForClient(updated) : null });
@@ -908,6 +961,18 @@ usersRouter.post('/:id/device-pin', requirePermission('users', 'edit'), async (r
     afterSummary: { deviceSetupStatus: 'pending', deviceReset: true },
   });
 
+  emitRealtimeEvent({
+    entity: 'user',
+    id: existing._id,
+    action: 'updated',
+    payload: { deviceSetupStatus: 'pending' },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: [existing._id],
+    },
+  });
+
   res.json({
     pin: newPin,
     user: updated ? sanitizeUserForClient(updated) : null,
@@ -949,6 +1014,18 @@ usersRouter.post('/:id/approve-device', requirePermission('users', 'edit'), asyn
     afterSummary: {
       deviceId: updated?.deviceId,
       deviceSetupStatus: 'active',
+    },
+  });
+
+  emitRealtimeEvent({
+    entity: 'user',
+    id: existing._id,
+    action: 'updated',
+    payload: { deviceSetupStatus: 'active' },
+    audience: {
+      companyId,
+      adminsAndManagersOnly: true,
+      subjectUserIds: [existing._id],
     },
   });
 

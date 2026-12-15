@@ -21,11 +21,13 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useRealtime } from '../context/RealtimeContext';
 import { useTheme } from '../context/ThemeContext';
 import { AvatarCircle, FieldTrackLogo } from './GlassUI';
 
 export function AppShell() {
   const { user, company, unreadNotifications, logout, can } = useAuth();
+  const { status: realtimeStatus } = useRealtime();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -52,10 +54,48 @@ export function AppShell() {
     },
   ].filter((item) => item.visible);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
   };
+
+  const liveBadge = (
+    <div
+      data-testid="live-connection-badge"
+      data-status={realtimeStatus}
+      title={
+        realtimeStatus === 'connected'
+          ? 'Real-time updates active'
+          : realtimeStatus === 'reconnecting'
+            ? 'Connection interrupted — reconnecting automatically'
+            : 'Real-time updates offline'
+      }
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+        realtimeStatus === 'connected'
+          ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+          : realtimeStatus === 'reconnecting'
+            ? 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300'
+            : 'bg-slate-500/12 border-slate-500/25 text-slate-600 dark:text-slate-400'
+      }`}
+    >
+      <span
+        className={`w-2 h-2 rounded-full ${
+          realtimeStatus === 'connected'
+            ? 'bg-emerald-500 animate-pulse'
+            : realtimeStatus === 'reconnecting'
+              ? 'bg-amber-500 animate-ping'
+              : 'bg-slate-400'
+        }`}
+      />
+      <span>
+        {realtimeStatus === 'connected'
+          ? 'Live'
+          : realtimeStatus === 'reconnecting'
+            ? 'Reconnecting'
+            : 'Offline'}
+      </span>
+    </div>
+  );
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
@@ -113,8 +153,14 @@ export function AppShell() {
         })}
       </nav>
 
-      {/* Theme Toggle & User Profile Card */}
+      {/* Live Status, Theme Toggle & User Profile Card */}
       <div className="pt-3 mt-3 border-t border-slate-900/10 dark:border-white/12 space-y-2.5">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            Sync
+          </span>
+          {liveBadge}
+        </div>
         <button
           type="button"
           onClick={toggleTheme}
@@ -176,19 +222,22 @@ export function AppShell() {
             FieldTrack
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate('/notifications')}
-          aria-label="View notifications"
-          className="relative p-2 rounded-xl btn-secondary-glass min-w-[40px] min-h-[40px] flex items-center justify-center"
-        >
-          <Bell className="w-4 h-4" />
-          {unreadNotifications > 0 && (
-            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-[10px] font-bold text-white flex items-center justify-center">
-              {unreadNotifications}
-            </span>
-          )}
-        </button>
+        <div className="flex items-center gap-2">
+          {liveBadge}
+          <button
+            type="button"
+            onClick={() => navigate('/notifications')}
+            aria-label="View notifications"
+            className="relative p-2 rounded-xl btn-secondary-glass min-w-[40px] min-h-[40px] flex items-center justify-center"
+          >
+            <Bell className="w-4 h-4" />
+            {unreadNotifications > 0 && (
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-[10px] font-bold text-white flex items-center justify-center">
+                {unreadNotifications}
+              </span>
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Mobile Drawer */}

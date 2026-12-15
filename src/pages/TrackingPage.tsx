@@ -36,6 +36,7 @@ import {
   formatTimeInTz,
 } from '../components/GlassUI';
 import { useAuth } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import type { BranchDoc, DepartmentDoc, LocationPointDoc, VisitDoc } from '../../server/types';
@@ -327,62 +328,133 @@ export function TrackingPage() {
   }, []);
 
   // Load employee tracking list
-  const loadTrackingList = useCallback(async () => {
-    setLoadingList(true);
-    try {
-      const params = new URLSearchParams({ date });
-      if (search.trim()) params.set('search', search.trim());
-      if (branchId) params.set('branchId', branchId);
-      if (departmentId) params.set('departmentId', departmentId);
+  const loadTrackingList = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoadingList(true);
+      try {
+        const params = new URLSearchParams({ date });
+        if (search.trim()) params.set('search', search.trim());
+        if (branchId) params.set('branchId', branchId);
+        if (departmentId) params.set('departmentId', departmentId);
 
-      const res = await apiRequest<{
-        data: TrackingUserRow[];
-        counts: { present: number; absent: number };
-      }>(`/api/tracking?${params.toString()}`);
+        const res = await apiRequest<{
+          data: TrackingUserRow[];
+          counts: { present: number; absent: number };
+        }>(`/api/tracking?${params.toString()}`);
 
-      setRows(res.data);
-      setCounts(res.counts);
+        setRows(res.data);
+        setCounts(res.counts);
 
-      setSelectedUserId((prev) => {
-        if (prev && res.data.some((r) => r.userId === prev)) return prev;
-        const firstPresent = res.data.find((r) => r.isPresent);
-        return firstPresent?.userId ?? res.data[0]?.userId ?? null;
-      });
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load tracking list', 'error');
-    } finally {
-      setLoadingList(false);
-    }
-  }, [date, search, branchId, departmentId, pushToast]);
+        setSelectedUserId((prev) => {
+          if (prev && res.data.some((r) => r.userId === prev)) return prev;
+          const firstPresent = res.data.find((r) => r.isPresent);
+          return firstPresent?.userId ?? res.data[0]?.userId ?? null;
+        });
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load tracking list', 'error');
+        }
+      } finally {
+        if (!silent) setLoadingList(false);
+      }
+    },
+    [date, search, branchId, departmentId, pushToast]
+  );
 
   useEffect(() => {
-    loadTrackingList();
+    void loadTrackingList();
   }, [loadTrackingList]);
 
   // Load selected employee day route + timeline
-  const loadEmployeeDetail = useCallback(async () => {
-    if (!selectedUserId) {
-      setDetail(null);
-      return;
-    }
-    setLoadingDetail(true);
-    setIsPlaying(false);
-    setPlaybackIdx(0);
-    try {
-      const res = await apiRequest<DayDetailResponse>(
-        `/api/tracking/${selectedUserId}/day?date=${encodeURIComponent(date)}`
-      );
-      setDetail(res);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load day route', 'error');
-    } finally {
-      setLoadingDetail(false);
-    }
-  }, [selectedUserId, date, pushToast]);
+  const loadEmployeeDetail = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!selectedUserId) {
+        setDetail(null);
+        return;
+      }
+      if (!silent) {
+        setLoadingDetail(true);
+        setIsPlaying(false);
+        setPlaybackIdx(0);
+      }
+      try {
+        const res = await apiRequest<DayDetailResponse>(
+          `/api/tracking/${selectedUserId}/day?date=${encodeURIComponent(date)}`
+        );
+        setDetail(res);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load day route', 'error');
+        }
+      } finally {
+        if (!silent) setLoadingDetail(false);
+      }
+    },
+    [selectedUserId, date, pushToast]
+  );
 
   useEffect(() => {
-    loadEmployeeDetail();
+    void loadEmployeeDetail();
   }, [loadEmployeeDetail]);
+
+  // Real-time SSE updates: move live GPS markers immediately and refresh route/list silently
+  useRealtimeSubscription(
+    ['location', 'attendance', 'visit'],
+    (evt) => {
+      if (evt.entity === 'location') {
+        const uid = String(evt.payload.userId || evt.id || '');
+        const lat = Number(evt.payload.lat);
+        const lng = Number(evt.payload.lng);
+        const ts = typeof evt.payload.timestamp === 'string' ? evt.payload.timestamp : evt.at;
+        const battery =
+          typeof evt.payload.batteryLevel === 'number' ? evt.payload.batteryLevel : undefined;
+        const dist =
+          typeof evt.payload.totalDistanceKm === 'number'
+            ? evt.payload.totalDistanceKm
+            : undefined;
+
+        if (uid && Number.isFinite(lat) && Number.isFinite(lng)) {
+          setRows((prev) =>
+            prev.map((row) =>
+              row.userId === uid
+                ? {
+                    ...row,
+                    lastLocation: { lat, lng },
+                    lastLocationAt: ts,
+                    lastBatteryLevel: battery !== undefined ? battery : row.lastBatteryLevel,
+                    totalDistanceKm: dist !== undefined ? dist : row.totalDistanceKm,
+                    isPresent: true,
+                    isLive: !row.outTime,
+                  }
+                : row
+            )
+          );
+          if (uid === selectedUserId) {
+            void loadEmployeeDetail({ silent: true });
+          }
+        }
+        return;
+      }
+
+      // Attendance or visit mutation -> silent refresh of list + selected employee timeline
+      void loadTrackingList({ silent: true });
+      const subjectUid = String(evt.payload.userId || '');
+      if (!subjectUid || subjectUid === selectedUserId) {
+        void loadEmployeeDetail({ silent: true });
+      }
+    },
+    () => {
+      void loadTrackingList({ silent: true });
+      void loadEmployeeDetail({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadTrackingList({ silent: true });
+    void loadEmployeeDetail({ silent: true });
+  }, true);
 
   const genuinePoints = useMemo(
     () => (detail?.points ?? []).filter((p) => !p.isMock),
@@ -453,7 +525,7 @@ export function TrackingPage() {
               >
                 <RoutePolylineLayer
                   segments={detail?.segments ?? []}
-                  fitKey={`${selectedUserId ?? ''}-${date}-${detail?.points.length ?? 0}`}
+                  fitKey={`${selectedUserId ?? ''}-${date}-${detail ? 'loaded' : 'empty'}`}
                   focusCoord={focusCoord}
                 />
 

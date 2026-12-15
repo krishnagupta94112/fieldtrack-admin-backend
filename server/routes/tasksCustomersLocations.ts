@@ -11,6 +11,7 @@ import {
   checkAndNotifyOverdueTasks,
   notifyUsers,
 } from '../services/phase2Helpers';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import { formatDateInTimezone } from '../utils/geo';
 import { getAccessibleUserIds } from '../utils/permissions';
 import { parseCustomerCsv, toCsvString } from '../utils/phase2';
@@ -215,6 +216,24 @@ tasksCustomersLocationsRouter.post('/tasks', requirePermission('tasks', 'create'
       body: `${req.currentUser!.name} assigned "${task.title}" (due ${task.dueDate} ${task.dueTime}).`,
       relatedId: task._id,
     });
+
+    emitRealtimeEvent({
+      entity: 'task',
+      id: task._id,
+      action: createdTasks.length > 1 ? 'assigned' : 'created',
+      payload: {
+        title: task.title,
+        assignedTo: task.assignedTo,
+        status: task.status,
+        dueDate: task.dueDate,
+        priority: task.priority,
+      },
+      audience: {
+        companyId,
+        subjectUserIds: [task.assignedTo],
+        recipientUserIds: [task.assignedTo],
+      },
+    });
   }
 
   await recordAuditLog({
@@ -326,6 +345,27 @@ tasksCustomersLocationsRouter.put('/tasks/:id', requirePermission('tasks', 'edit
     afterSummary: { status: updated?.status, priority: updated?.priority, assignedTo: updated?.assignedTo },
   });
 
+  const affectedAssignees = Array.from(
+    new Set([existing.assignedTo, updated?.assignedTo].filter((v): v is string => Boolean(v)))
+  );
+  emitRealtimeEvent({
+    entity: 'task',
+    id: existing._id,
+    action: updated?.assignedTo !== existing.assignedTo ? 'assigned' : 'updated',
+    payload: {
+      title: updated?.title ?? existing.title,
+      assignedTo: updated?.assignedTo ?? existing.assignedTo,
+      previousAssignedTo: existing.assignedTo,
+      status: updated?.status ?? existing.status,
+      priority: updated?.priority ?? existing.priority,
+    },
+    audience: {
+      companyId,
+      subjectUserIds: affectedAssignees,
+      recipientUserIds: affectedAssignees,
+    },
+  });
+
   res.json({ task: updated });
 });
 
@@ -365,6 +405,21 @@ tasksCustomersLocationsRouter.post('/tasks/:id/cancel', requirePermission('tasks
     beforeSummary: { status: existing.status },
     afterSummary: { status: 'cancelled' },
   });
+  emitRealtimeEvent({
+    entity: 'task',
+    id: existing._id,
+    action: 'updated',
+    payload: {
+      title: existing.title,
+      assignedTo: existing.assignedTo,
+      status: 'cancelled',
+    },
+    audience: {
+      companyId,
+      subjectUserIds: [existing.assignedTo],
+      recipientUserIds: [existing.assignedTo],
+    },
+  });
   res.json({ task: updated });
 });
 
@@ -384,6 +439,20 @@ tasksCustomersLocationsRouter.delete('/tasks/:id', requirePermission('tasks', 'd
     entity: 'task',
     entityId: existing._id,
     beforeSummary: { title: existing.title },
+  });
+  emitRealtimeEvent({
+    entity: 'task',
+    id: existing._id,
+    action: 'deleted',
+    payload: {
+      title: existing.title,
+      assignedTo: existing.assignedTo,
+    },
+    audience: {
+      companyId,
+      subjectUserIds: [existing.assignedTo],
+      recipientUserIds: [existing.assignedTo],
+    },
   });
   res.json({ deleted: true });
 });
@@ -622,6 +691,19 @@ tasksCustomersLocationsRouter.post('/customers/import-csv', requirePermission('c
     afterSummary: { importedCount: imported.length, errorCount: errors.length },
   });
 
+  if (imported.length > 0) {
+    emitRealtimeEvent({
+      entity: 'customer',
+      id: imported[0]._id,
+      action: 'imported',
+      payload: { importedCount: imported.length },
+      audience: {
+        companyId,
+        companyWide: true,
+      },
+    });
+  }
+
   res.status(201).json({
     importedCount: imported.length,
     errorCount: errors.length,
@@ -686,6 +768,25 @@ tasksCustomersLocationsRouter.post('/customers', requirePermission('customers', 
     entity: 'customer',
     entityId: created._id,
     afterSummary: { name: created.name, code: created.code },
+  });
+
+  emitRealtimeEvent({
+    entity: 'customer',
+    id: created._id,
+    action: 'created',
+    payload: {
+      name: created.name,
+      code: created.code,
+      assignedTo: created.assignedTo ?? null,
+      assignedUserId: created.assignedTo ?? null,
+      unassigned: !created.assignedTo,
+    },
+    audience: {
+      companyId,
+      companyWide: !created.assignedTo,
+      subjectUserIds: created.assignedTo ? [created.assignedTo] : [],
+      recipientUserIds: created.assignedTo ? [created.assignedTo] : [],
+    },
   });
 
   res.status(201).json({
@@ -800,6 +901,35 @@ tasksCustomersLocationsRouter.put('/customers/:id', requirePermission('customers
     beforeSummary: { name: existing.name, status: existing.status, assignedTo: existing.assignedTo },
     afterSummary: { name: updated?.name, status: updated?.status, assignedTo: updated?.assignedTo },
   });
+  const prevAssigned = existing.assignedTo ?? null;
+  const nextAssigned = updated?.assignedTo ?? null;
+  const assignmentChanged = prevAssigned !== nextAssigned;
+  const custAction = assignmentChanged ? (nextAssigned ? 'assigned' : 'unassigned') : 'updated';
+  const affectedUsers = Array.from(
+    new Set([prevAssigned, nextAssigned].filter((v): v is string => Boolean(v)))
+  );
+
+  emitRealtimeEvent({
+    entity: 'customer',
+    id: existing._id,
+    action: custAction,
+    payload: {
+      name: updated?.name ?? existing.name,
+      code: updated?.code ?? existing.code,
+      assignedTo: nextAssigned,
+      assignedUserId: nextAssigned,
+      previousAssignedTo: prevAssigned,
+      unassigned: !nextAssigned,
+      status: updated?.status ?? existing.status,
+    },
+    audience: {
+      companyId,
+      companyWide: !prevAssigned || !nextAssigned,
+      subjectUserIds: affectedUsers,
+      recipientUserIds: affectedUsers,
+    },
+  });
+
   res.json({
     customer: updated
       ? {
@@ -829,6 +959,22 @@ tasksCustomersLocationsRouter.delete('/customers/:id', requirePermission('custom
     entity: 'customer',
     entityId: existing._id,
     beforeSummary: { name: existing.name, code: existing.code },
+  });
+  emitRealtimeEvent({
+    entity: 'customer',
+    id: existing._id,
+    action: 'deleted',
+    payload: {
+      name: existing.name,
+      code: existing.code,
+      assignedTo: existing.assignedTo ?? null,
+    },
+    audience: {
+      companyId,
+      companyWide: !existing.assignedTo,
+      subjectUserIds: existing.assignedTo ? [existing.assignedTo] : [],
+      recipientUserIds: existing.assignedTo ? [existing.assignedTo] : [],
+    },
   });
   res.json({ deleted: true });
 });
@@ -899,6 +1045,14 @@ tasksCustomersLocationsRouter.post('/locations', requirePermission('locations', 
     afterSummary: { name: created.name, radiusMeters: created.radiusMeters },
   });
 
+  emitRealtimeEvent({
+    entity: 'saved_location',
+    id: created._id,
+    action: 'created',
+    payload: { name: created.name, radiusMeters: created.radiusMeters },
+    audience: { companyId, companyWide: true },
+  });
+
   res.status(201).json({ location: created });
 });
 
@@ -937,6 +1091,13 @@ tasksCustomersLocationsRouter.put('/locations/:id', requirePermission('locations
     beforeSummary: { name: existing.name, radiusMeters: existing.radiusMeters },
     afterSummary: { name: updated?.name, radiusMeters: updated?.radiusMeters },
   });
+  emitRealtimeEvent({
+    entity: 'saved_location',
+    id: existing._id,
+    action: 'updated',
+    payload: { name: updated?.name ?? existing.name, radiusMeters: updated?.radiusMeters },
+    audience: { companyId, companyWide: true },
+  });
   res.json({ location: updated });
 });
 
@@ -956,6 +1117,13 @@ tasksCustomersLocationsRouter.delete('/locations/:id', requirePermission('locati
     entity: 'location',
     entityId: existing._id,
     beforeSummary: { name: existing.name },
+  });
+  emitRealtimeEvent({
+    entity: 'saved_location',
+    id: existing._id,
+    action: 'deleted',
+    payload: { name: existing.name },
+    audience: { companyId, companyWide: true },
   });
   res.json({ deleted: true });
 });

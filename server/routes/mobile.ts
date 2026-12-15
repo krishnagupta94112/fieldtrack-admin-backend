@@ -4,6 +4,7 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { db } from '../db/store';
 import { requireAuth, sanitizeUserForClient, signAuthToken } from '../middleware/auth';
+import { emitRealtimeEvent, emitThrottledLocationEvent } from '../services/realtimeEvents';
 import { photoUploadMiddleware, storageProvider } from '../services/storage';
 import type { AttendanceDayDoc, LocationPointDoc, UserDoc } from '../types';
 import {
@@ -65,7 +66,7 @@ async function notifyManagersAndAdmins(
   recipients.delete(user._id);
 
   for (const recipientId of recipients) {
-    await db.insert('notifications', {
+    const created = await db.insert('notifications', {
       companyId,
       userId: recipientId,
       type: payload.type,
@@ -73,6 +74,20 @@ async function notifyManagersAndAdmins(
       body: payload.body,
       relatedId: payload.relatedId,
       isRead: false,
+    });
+    emitRealtimeEvent({
+      entity: 'notification',
+      id: created._id,
+      action: 'created',
+      payload: {
+        type: created.type,
+        title: created.title,
+        relatedId: created.relatedId,
+      },
+      audience: {
+        companyId,
+        recipientUserIds: [recipientId],
+      },
     });
   }
 }
@@ -446,6 +461,27 @@ mobileRouter.post('/attendance/in', async (req, res) => {
     });
   }
 
+  emitRealtimeEvent({
+    entity: 'attendance',
+    id: day._id,
+    action: 'in',
+    payload: {
+      userId: user._id,
+      userName: user.name,
+      date: dateStr,
+      inTime,
+      lat: parsed.data.location.lat,
+      lng: parsed.data.location.lng,
+      lateByMinutes,
+      status: day.status,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
+
   res.status(201).json({ attendanceDay: day });
 });
 
@@ -514,6 +550,27 @@ mobileRouter.post('/attendance/out', async (req, res) => {
   }))!;
 
   const { day: finalDay, analysis } = await recomputeAttendanceTotals(patched, user);
+
+  emitRealtimeEvent({
+    entity: 'attendance',
+    id: finalDay._id,
+    action: 'out',
+    payload: {
+      userId: user._id,
+      userName: user.name,
+      date: dateStr,
+      outTime,
+      lat: parsed.data.location.lat,
+      lng: parsed.data.location.lng,
+      totalWorkMinutes: finalDay.totalWorkMinutes,
+      totalDistanceKm: finalDay.totalDistanceKm,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
 
   res.json({
     attendanceDay: finalDay,
@@ -726,6 +783,27 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
     relatedId: visit._id,
   });
 
+  emitRealtimeEvent({
+    entity: 'visit',
+    id: visit._id,
+    action: 'checkin',
+    payload: {
+      userId: user._id,
+      userName: user.name,
+      customerId: visit.customerId,
+      customerName: visit.customerName,
+      checkinTime: visit.checkinTime,
+      geofenceFlagged: visit.geofenceFlagged,
+      lat: visit.checkinLocation.lat,
+      lng: visit.checkinLocation.lng,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
+
   res.status(201).json({ visit });
 });
 
@@ -813,6 +891,25 @@ mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'),
     title: 'Visit completed',
     body: `${user.name} checked out of ${updated.customerName} (${durationMinutes} min).`,
     relatedId: updated._id,
+  });
+
+  emitRealtimeEvent({
+    entity: 'visit',
+    id: updated._id,
+    action: 'checkout',
+    payload: {
+      userId: user._id,
+      userName: user.name,
+      customerId: updated.customerId,
+      customerName: updated.customerName,
+      checkoutTime: updated.checkoutTime,
+      durationMinutes: updated.durationMinutes,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
   });
 
   res.json({ visit: updated });
@@ -914,6 +1011,22 @@ mobileRouter.post('/locations/batch', async (req, res) => {
       title: 'Mock location flagged',
       body: `${user.name} submitted ${newMockCount} mock-location point(s). Flagged and excluded from distance totals.`,
       relatedId: user._id,
+    });
+  }
+
+  if (toInsert.length > 0) {
+    const latestPt = toInsert.reduce((best, cur) =>
+      new Date(cur.timestamp).getTime() >= new Date(best.timestamp).getTime() ? cur : best
+    );
+    void emitThrottledLocationEvent({
+      companyId: user.companyId,
+      userId: user._id,
+      lat: latestPt.latitude,
+      lng: latestPt.longitude,
+      timestamp: latestPt.timestamp,
+      batteryLevel: latestPt.batteryLevel,
+      isMock: latestPt.isMock,
+      totalDistanceKm: latestDistanceKm,
     });
   }
 

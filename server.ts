@@ -8,6 +8,7 @@ import { db } from './server/db/store';
 import { sanitizeRequestInputs } from './server/middleware/auth';
 import { adminDataRouter } from './server/routes/adminData';
 import { authCompanyRouter } from './server/routes/authCompany';
+import { eventsRouter } from './server/routes/events';
 import { leaveReimbursementRouter } from './server/routes/leaveReimbursement';
 import { mobileRouter } from './server/routes/mobile';
 import { mobilePhase2Router } from './server/routes/mobilePhase2';
@@ -60,9 +61,9 @@ async function startServer() {
         }
         callback(null, false);
       },
-      credentials: false,
+      credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
     })
   );
 
@@ -90,8 +91,9 @@ async function startServer() {
     });
   });
 
-  // Mount API routes (Phase 1 + Phase 2)
+  // Mount API routes (Phase 1 + Phase 2 + Real-Time SSE)
   app.use('/api', authCompanyRouter);
+  app.use('/api', eventsRouter);
   app.use('/api/users', usersRouter);
   app.use('/api/mobile', mobileRouter);
   app.use('/api/mobile', mobilePhase2Router);

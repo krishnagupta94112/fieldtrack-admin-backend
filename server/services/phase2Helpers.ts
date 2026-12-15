@@ -7,6 +7,7 @@ import type {
   UserDoc,
 } from '../types';
 import { formatDateInTimezone } from '../utils/geo';
+import { emitRealtimeEvent } from './realtimeEvents';
 
 export async function notifyUsers(
   companyId: string,
@@ -20,7 +21,7 @@ export async function notifyUsers(
 ): Promise<void> {
   const unique = Array.from(new Set(recipientIds.filter(Boolean)));
   for (const userId of unique) {
-    await db.insert('notifications', {
+    const created = await db.insert('notifications', {
       companyId,
       userId,
       type: payload.type,
@@ -28,6 +29,20 @@ export async function notifyUsers(
       body: payload.body,
       relatedId: payload.relatedId,
       isRead: false,
+    });
+    emitRealtimeEvent({
+      entity: 'notification',
+      id: created._id,
+      action: 'created',
+      payload: {
+        type: created.type,
+        title: created.title,
+        relatedId: created.relatedId,
+      },
+      audience: {
+        companyId,
+        recipientUserIds: [userId],
+      },
     });
   }
 }

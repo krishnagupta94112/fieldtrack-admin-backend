@@ -4,6 +4,7 @@ import { ApiError, apiRequest } from '../api/client';
 import { GlassModal } from '../components/GlassUI';
 import { LocationsRadiusMap, MapPinPicker } from '../components/MapPinPicker';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type { LocationDoc } from '../../server/types';
 
@@ -33,30 +34,50 @@ export function LocationsPage() {
     status: 'active' as 'active' | 'inactive',
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [lRes, uRes] = await Promise.all([
-        apiRequest<{ data: LocationDoc[] }>(
-          `/api/locations${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`
-        ),
-        apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
-      ]);
-      setLocations(lRes.data);
-      setUsers(uRes.data.filter((u) => u.status === 'active'));
-      if (lRes.data.length > 0 && !selectedId) {
-        setSelectedId(lRes.data[0]._id);
+  const loadAll = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const [lRes, uRes] = await Promise.all([
+          apiRequest<{ data: LocationDoc[] }>(
+            `/api/locations${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`
+          ),
+          apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
+        ]);
+        setLocations(lRes.data);
+        setUsers(uRes.data.filter((u) => u.status === 'active'));
+        if (lRes.data.length > 0 && !selectedId) {
+          setSelectedId(lRes.data[0]._id);
+        }
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load locations', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load locations', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, selectedId, pushToast]);
+    },
+    [search, selectedId, pushToast]
+  );
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
+
+  useRealtimeSubscription(
+    ['saved_location'],
+    () => {
+      void loadAll({ silent: true });
+    },
+    () => {
+      void loadAll({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadAll({ silent: true });
+  }, true);
 
   const openCreate = () => {
     setEditing(null);

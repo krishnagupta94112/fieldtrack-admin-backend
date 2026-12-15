@@ -5,11 +5,11 @@
 
 ---
 
-## Endpoint Count Summary (Exact Code Count: **112 Endpoints**)
+## Endpoint Count Summary (Exact Code Count: **115 Endpoints**)
 
 | # | Group | Source File(s) | Route Count |
 | --- | --- | --- | ---: |
-| 1 | [Auth & Company](#2-auth--company-16-endpoints) | `server/routes/authCompany.ts` | **16** |
+| 1 | [Auth & Company](#2-auth--company-17-endpoints) | `server/routes/authCompany.ts` | **17** |
 | 2 | [Users & Org](#3-users--org-9-endpoints) | `server/routes/users.ts` | **9** |
 | 3 | [Notifications](#4-notifications-3-endpoints) | `server/routes/adminData.ts` | **3** |
 | 4 | [Admin Data, Tracking, Visits & Attendance Reports](#5-admin-data-tracking-visits--attendance-reports-7-endpoints) | `server/routes/adminData.ts` | **7** |
@@ -17,8 +17,8 @@
 | 6 | [Mobile Phase 1](#7-mobile-phase-1-9-endpoints) | `server/routes/mobile.ts` | **9** |
 | 7 | [Mobile Phase 2 (Tasks, Customers, Locations, Leave, Reimbursement, Forms)](#8-mobile-phase-2-19-endpoints) | `server/routes/mobilePhase2.ts` | **19** |
 | 8 | [Manager Endpoints (Cross-Reference)](#9-manager-endpoints-cross-reference--subtree-scoping) | *(Uses existing Admin/Tracking/Approval routes with Manager JWT)* | *(0 separate)* |
-| 9 | [File / Photo Serving & Health](#10-file--photo-serving--system-health-2-endpoints) | `server.ts` | **2** |
-| | **TOTAL** | | **112** |
+| 9 | [File / Photo Serving, Health & Real-Time Events (SSE)](#10-file--photo-serving-system-health--real-time-events-4-endpoints) | `server.ts`, `server/routes/events.ts` | **4** |
+| | **TOTAL** | | **115** |
 
 ---
 
@@ -38,11 +38,15 @@
   - **Android Cleartext Note**: For `http://10.0.2.2:3000` and LAN `http://192.168.x.x:3000` in debug builds, configure Android `network_security_config.xml` (debug flavor only) to permit cleartext HTTP to dev hosts; enforce HTTPS-only in release builds.
   - **CORS Note**: Native Android HTTP clients (OkHttp/Retrofit) do not send a browser `Origin` header; `server.ts:53` explicitly allows requests with no `Origin` header.
 
-### 1.2 Authentication, JWT Lifecycle & Company Scoping
-- **Auth Header Format**:
+### 1.2 Authentication, JWT Lifecycle, Session Cookie & Company Scoping
+- **Auth Header Format (Android / API clients)**:
   ```http
   Authorization: Bearer <JWT>
   ```
+- **HttpOnly Session Cookie (Web Admin Portal)**:
+  - `POST /api/auth/login` and `POST /api/auth/register-company` also set an HttpOnly cookie named `ft_session` (`HttpOnly; Path=/; Max-Age=<tokenTTL>`; `SameSite=None; Secure; Partitioned` on HTTPS, `SameSite=Lax` on local HTTP) so browser refreshes persist sessions without storing JWTs in `localStorage`.
+  - Cookie-authenticated state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) require either `X-Requested-With: FieldTrack` or a same-host `Origin` header (CSRF guard). Bearer-token requests (Android) are unaffected.
+  - `POST /api/auth/logout` clears the `ft_session` cookie.
 - **JWT Claims** (`server/middleware/auth.ts:25-40`):
   ```json
   {
@@ -54,8 +58,9 @@
   }
   ```
 - **Token Expiry**: `JWT_EXPIRES_IN` env var, default **`24h`**.
-- **No Refresh Token Endpoint**: There is **no** `/api/auth/refresh` or `/api/mobile/refresh` endpoint. When any protected call returns `401`, the Android client must clear the stored JWT and prompt re-authentication via `POST /api/mobile/login`.
+- **No Refresh Token Endpoint**: There is **no** `/api/auth/refresh` or `/api/mobile/refresh` endpoint. When any protected call returns `401` (with `code: "SESSION_EXPIRED"` on expired/invalid tokens), the client must clear its session and prompt re-authentication.
 - **Server-Side DB Verification on Every Request (`requireAuth`)**:
+  - Accepts `Authorization: Bearer <JWT>` OR the `ft_session` HttpOnly cookie.
   - Verifies signature & expiry using `JWT_SECRET` (falls back to an ephemeral random secret in dev if unset — meaning server restarts invalidate dev tokens unless `JWT_SECRET` is configured).
   - Reloads `user` from DB by `payload.userId` and verifies `user.companyId === payload.companyId` and `user.status === 'active'`.
   - Sets `req.auth = { userId: user._id, companyId: user.companyId, role: user.role }` strictly from the DB record.
@@ -202,7 +207,7 @@ Nullable fields: `reportingTo`, `branchId`, `departmentId`, `deviceId`, `pending
 
 ---
 
-## 2. Auth & Company (16 Endpoints)
+## 2. Auth & Company (17 Endpoints)
 
 Source: `server/routes/authCompany.ts` (mounted at `/api`).
 
@@ -274,10 +279,19 @@ Source: `server/routes/authCompany.ts` (mounted at `/api`).
   - `403`: `{"error": "Account is <status>."}` or `{"error": "Employee accounts must sign in using the mobile app (/api/mobile/login)."}`
   - `429`: `{"error": "Too many authentication attempts. Please try again later."}`
   - `500`: `{"error": "Company record not found."}`
-- **Side effects**: None.
+- **Side effects**: Sets HttpOnly `ft_session` session cookie (`Set-Cookie`) matching JWT expiry so web admin refreshes stay authenticated.
+
+### 2.2b `POST /api/auth/logout`
+- **Who can call**: `public` (idempotent; clears cookie if present).
+- **Request body**: None.
+- **Success response (`200 OK`)**:
+  ```json
+  { "ok": true, "message": "Signed out successfully." }
+  ```
+- **Side effects**: Clears the `ft_session` HttpOnly cookie (`Max-Age=0`).
 
 ### 2.3 `GET /api/auth/me`
-- **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Header: `Authorization: Bearer <JWT>`.
+- **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Auth: `Authorization: Bearer <JWT>` OR `ft_session` HttpOnly cookie.
 - **Query parameters**: None.
 - **Request body**: None.
 - **Success response (`200 OK`)**:
@@ -2433,9 +2447,9 @@ There are **no separate `/api/manager/*` routes**. A user with `role: "manager"`
 
 ---
 
-## 10. File / Photo Serving & System Health (2 Endpoints)
+## 10. File / Photo Serving, System Health & Real-Time Events (4 Endpoints)
 
-Source: `server.ts` lines 74–91.
+Source: `server.ts` lines 74–91 and `server/routes/events.ts` (mounted at `/api`).
 
 ### 10.1 `GET /uploads/:filename`
 - **Who can call**: `public` (**NO `Authorization` header required**).
@@ -2456,6 +2470,72 @@ Source: `server.ts` lines 74–91.
   }
   ```
   `storageMode`: `'mongo'` when `MONGODB_URI` is connected, otherwise `'file'`.
+
+### 10.3 `POST /api/events/ticket`
+- **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Auth: `Authorization: Bearer <JWT>` OR `ft_session` HttpOnly cookie.
+- **Purpose**: Issues a short-lived (**30 seconds**), **single-use** ticket for SSE clients that cannot pass an `Authorization` header or cookie on `GET /api/events/stream`. Long-lived JWTs are never permitted in URL query strings.
+- **Request body**: None.
+- **Success response (`200 OK`)**:
+  ```json
+  {
+    "ticket": "a9f8c7...",
+    "expiresInSeconds": 30
+  }
+  ```
+- **Error responses**: `401` (missing/expired session), `403` (inactive account).
+
+### 10.4 `GET /api/events/stream` (Server-Sent Events / Real-Time Channel)
+- **Who can call**: `employee`, `manager`, `admin`, `super_admin`.
+- **Supported Auth Methods** (in order of evaluation):
+  1. `?ticket=<single-use-ticket>` obtained from `POST /api/events/ticket` (valid for 30s, consumed on first use).
+  2. `Authorization: Bearer <JWT>` header (**recommended for Android OkHttp SSE / EventSource**).
+  3. HttpOnly `ft_session` cookie (used automatically by the Web Admin Portal via `new EventSource('/api/events/stream', { withCredentials: true })`).
+  - **Forbidden**: Passing `?token=<JWT>` in the query string is explicitly rejected with **`400 Bad Request`** (`{ "error": "...", "code": "TOKEN_IN_URL_FORBIDDEN" }`).
+- **Response Headers**:
+  - `Content-Type: text/event-stream; charset=utf-8`
+  - `Cache-Control: no-cache, no-transform`
+  - `Connection: keep-alive`
+  - `X-Accel-Buffering: no`
+- **Initial Handshake & Heartbeat**:
+  - Immediately sends `retry: 3000` followed by a `connected` event:
+    ```text
+    retry: 3000
+    event: connected
+    data: {"connected":true,"companyId":"...","userId":"...","role":"employee","heartbeatSeconds":25,"at":"2026-12-15T10:00:00.000Z"}
+    ```
+  - Sends a comment heartbeat every **25 seconds** to keep Render/proxy connections alive:
+    ```text
+    : heartbeat 2026-12-15T10:00:25.000Z
+    ```
+- **Event Wire Format**:
+  Each domain event is sent as a standard SSE `message` frame (so `EventSource.onmessage` receives every domain event cleanly) with `id: <eventId>` and JSON `data` containing the envelope:
+  ```text
+  id: evt-1765792800000-1
+  data: {"eventId":"evt-1765792800000-1","type":"customer.created","entity":"customer","id":"675c...","action":"created","at":"2026-12-15T10:00:00.000Z","payload":{"assignedUserId":null,"name":"Metro Retail"}}
+  ```
+- **Emitted Event Types** (`type` / `entity` / `action`):
+  - **Customers (`entity: "customer"`)**: `customer.created`, `customer.imported`, `customer.assigned`, `customer.unassigned`, `customer.claimed`, `customer.updated`, `customer.deleted`
+  - **Attendance (`entity: "attendance"`)**: `attendance.in`, `attendance.out`
+  - **Visits (`entity: "visit"`)**: `visit.checkin`, `visit.checkout`, `visit.approved`, `visit.rejected`
+  - **Tasks (`entity: "task"`)**: `task.created`, `task.assigned`, `task.started`, `task.completed`, `task.updated`, `task.deleted`
+  - **Leave (`entity: "leave"`)**: `leave.applied`, `leave.approved`, `leave.rejected`, `leave.cancelled`
+  - **Reimbursement (`entity: "reimbursement"`)**: `reimbursement.submitted`, `reimbursement.approved`, `reimbursement.rejected`, `reimbursement.paid`
+  - **Locations (`entity: "location"`)**: `location.updated` — **throttled to at most 1 event per 10 seconds per employee** (payload includes `{ userId, lat, lng, accuracy, batteryPercent, speed, isMock, timestamp, totalDistanceKm }`)
+  - **Saved Locations (`entity: "saved_location"`)**: `saved_location.created`, `saved_location.updated`, `saved_location.deleted`
+  - **Notifications (`entity: "notification"`)**: `notification.created`, `notification.updated`
+  - **Users (`entity: "user"`)**: `user.created`, `user.updated`, `user.deleted`
+  - **Branches (`entity: "branch"`)**: `branch.created`, `branch.updated`, `branch.deleted`
+- **Multi-Tenant & Role Scoping (Strict Server-Side Filtering)**:
+  - **Company Isolation**: Events are ONLY delivered to subscribers whose verified JWT `companyId` matches the event's `companyId`.
+  - **Admin / Super Admin**: Receives all events in their company (except private notifications addressed to a different user).
+  - **Manager**: Receives company-wide events (e.g., unassigned customers, branches, shared saved locations) and events belonging to users inside their `reportingTo` subtree (self + direct/indirect reports). Never receives events for peer managers' subtrees.
+  - **Employee**: Receives only their own records/notifications, items assigned to them, and unassigned/shared company pool changes (e.g., unassigned customer created/claimed/unassigned so the claim pool stays live).
+- **Recommended Client Reconnect & Fallback Rules (Android & Web)**:
+  - Keep a single active SSE connection while signed in (foreground on Android; active tab on web). Close cleanly on logout or `401`.
+  - Reconnect with exponential backoff (`1s -> 2s -> 4s -> 8s -> 15s` cap).
+  - Upon reconnect, trigger **one** full refetch of the currently visible screen to catch any events missed while offline.
+  - Run a lightweight **15-second fallback poll ONLY while the SSE stream is disconnected**; stop polling as soon as SSE reconnects.
+- **Error responses**: `400` (`TOKEN_IN_URL_FORBIDDEN`), `401` (`INVALID_TICKET` / `SESSION_EXPIRED`), `403` (inactive account).
 
 ---
 

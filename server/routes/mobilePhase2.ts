@@ -9,6 +9,7 @@ import {
   ensureUserLeaveBalances,
   notifyManagersAndAdminsOfUser,
 } from '../services/phase2Helpers';
+import { emitRealtimeEvent } from '../services/realtimeEvents';
 import {
   MAX_UPLOAD_BYTES,
   MAX_UPLOAD_MB,
@@ -199,6 +200,24 @@ mobilePhase2Router.post('/tasks', async (req, res) => {
     ],
   });
 
+  emitRealtimeEvent({
+    entity: 'task',
+    id: created._id,
+    action: 'created',
+    payload: {
+      title: created.title,
+      assignedTo: created.assignedTo,
+      status: created.status,
+      dueDate: created.dueDate,
+      priority: created.priority,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
+
   res.status(201).json({ task: created });
 });
 
@@ -228,6 +247,22 @@ mobilePhase2Router.post('/tasks/:id/start', async (req, res) => {
       },
     ],
   }))!;
+
+  emitRealtimeEvent({
+    entity: 'task',
+    id: updated._id,
+    action: 'started',
+    payload: {
+      title: updated.title,
+      assignedTo: updated.assignedTo,
+      status: updated.status,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
 
   res.json({ task: updated });
 });
@@ -450,6 +485,25 @@ mobilePhase2Router.post(
       relatedId: completedTask._id,
     });
 
+    emitRealtimeEvent({
+      entity: 'task',
+      id: completedTask._id,
+      action: 'completed',
+      payload: {
+        title: completedTask.title,
+        assignedTo: completedTask.assignedTo,
+        status: completedTask.status,
+        completedAt: completedTask.completedAt,
+        nextOccurrenceId: nextOccurrence?._id ?? null,
+        visitId: linkedVisit?._id ?? null,
+      },
+      audience: {
+        companyId: user.companyId,
+        subjectUserIds: [user._id],
+        recipientUserIds: [user._id],
+      },
+    });
+
     res.json({
       task: completedTask,
       nextOccurrence,
@@ -572,6 +626,24 @@ mobilePhase2Router.post('/customers', async (req, res) => {
     totalVisits: 0,
   });
 
+  emitRealtimeEvent({
+    entity: 'customer',
+    id: created._id,
+    action: 'created',
+    payload: {
+      name: created.name,
+      code: created.code,
+      assignedTo: created.assignedTo,
+      assignedUserId: created.assignedTo,
+      unassigned: false,
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
+
   res.status(201).json({ customer: formatMobileCustomer(created) });
 });
 
@@ -593,6 +665,25 @@ mobilePhase2Router.post('/customers/:id/claim', async (req, res) => {
     });
     return;
   }
+
+  emitRealtimeEvent({
+    entity: 'customer',
+    id: result.customer._id,
+    action: 'claimed',
+    payload: {
+      name: result.customer.name,
+      code: result.customer.code,
+      assignedTo: user._id,
+      assignedUserId: user._id,
+      unassigned: false,
+    },
+    audience: {
+      companyId: user.companyId,
+      companyWide: true,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
+  });
 
   res.json({ customer: formatMobileCustomer(result.customer) });
 });
@@ -773,6 +864,25 @@ mobilePhase2Router.post(
       relatedId: created._id,
     });
 
+    emitRealtimeEvent({
+      entity: 'leave',
+      id: created._id,
+      action: 'applied',
+      payload: {
+        userId: user._id,
+        kind: created.kind,
+        fromDate: created.fromDate,
+        toDate: created.toDate,
+        daysCount: created.daysCount,
+        status: created.status,
+      },
+      audience: {
+        companyId: user.companyId,
+        subjectUserIds: [user._id],
+        recipientUserIds: [user._id],
+      },
+    });
+
     res.status(201).json({ request: created });
   }
 );
@@ -831,6 +941,21 @@ mobilePhase2Router.post('/leave/:id/cancel', async (req, res) => {
     status: 'cancelled',
     decidedAt: new Date().toISOString(),
     decisionNote: 'Cancelled by employee',
+  });
+
+  emitRealtimeEvent({
+    entity: 'leave',
+    id: request._id,
+    action: 'cancelled',
+    payload: {
+      userId: user._id,
+      status: 'cancelled',
+    },
+    audience: {
+      companyId: user.companyId,
+      subjectUserIds: [user._id],
+      recipientUserIds: [user._id],
+    },
   });
 
   res.json({ request: updated });
@@ -966,6 +1091,25 @@ mobilePhase2Router.post(
           : ''
       }.`,
       relatedId: claim._id,
+    });
+
+    emitRealtimeEvent({
+      entity: 'reimbursement',
+      id: claim._id,
+      action: 'submitted',
+      payload: {
+        userId: user._id,
+        type: claim.type,
+        amount: claim.amount,
+        date: claim.date,
+        exceedsTrackedFlag: claim.exceedsTrackedFlag,
+        status: claim.status,
+      },
+      audience: {
+        companyId: user.companyId,
+        subjectUserIds: [user._id],
+        recipientUserIds: [user._id],
+      },
     });
 
     res.status(201).json({ claim });

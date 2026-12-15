@@ -12,6 +12,7 @@ import {
 import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, AvatarCircle, GlassModal } from '../components/GlassUI';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type {
   ReimbursementClaimDoc,
@@ -98,31 +99,53 @@ export function ReimbursementPage() {
   const canApprove = can('reimbursements', 'approve');
   const canEditSettings = can('reimbursements', 'edit');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (statusFilter) params.set('status', statusFilter);
-      if (typeFilter) params.set('type', typeFilter);
-      if (userFilter) params.set('userId', userFilter);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (statusFilter) params.set('status', statusFilter);
+        if (typeFilter) params.set('type', typeFilter);
+        if (userFilter) params.set('userId', userFilter);
 
-      const [rRes, uRes] = await Promise.all([
-        apiRequest<ReimbursementsResponse>(`/api/reimbursements?${params.toString()}`),
-        apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
-      ]);
-      setResData(rRes);
-      setSettingsForm(rRes.settings);
-      setUsers(uRes.data);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load reimbursements', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, typeFilter, userFilter, pushToast]);
+        const [rRes, uRes] = await Promise.all([
+          apiRequest<ReimbursementsResponse>(`/api/reimbursements?${params.toString()}`),
+          apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
+        ]);
+        setResData(rRes);
+        if (!silent) {
+          setSettingsForm(rRes.settings);
+        }
+        setUsers(uRes.data);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load reimbursements', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [statusFilter, typeFilter, userFilter, pushToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useRealtimeSubscription(
+    ['reimbursement'],
+    () => {
+      void loadData({ silent: true });
+    },
+    () => {
+      void loadData({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadData({ silent: true });
+  }, true);
 
   const currency = resData?.settings.currency || 'INR';
   const claims = (resData?.data ?? []).filter((c) => !flaggedOnly || c.exceedsTrackedFlag);

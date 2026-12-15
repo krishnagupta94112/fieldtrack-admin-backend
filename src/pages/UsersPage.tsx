@@ -14,6 +14,7 @@ import { ApiError, apiRequest } from '../api/client';
 import { AppleSwitch, AvatarCircle, GlassModal } from '../components/GlassUI';
 import { UserWizardModal } from '../components/UserWizardModal';
 import { useAuth, type SafeUser } from '../context/AuthContext';
+import { useFallbackPolling, useRealtimeSubscription } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
 import type {
   AttendanceMethod,
@@ -84,39 +85,59 @@ export function UsersPage() {
   // Generated PIN result modal
   const [pinModal, setPinModal] = useState<{ userName: string; pin: string } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ limit: '100' });
-      if (search.trim()) params.set('search', search.trim());
-      if (statusFilter) params.set('status', statusFilter);
-      if (roleFilter) params.set('role', roleFilter);
-      if (branchFilter) params.set('branch', branchFilter);
-      if (departmentFilter) params.set('department', departmentFilter);
-      if (deviceFilter) params.set('deviceSetupStatus', deviceFilter);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams({ limit: '100' });
+        if (search.trim()) params.set('search', search.trim());
+        if (statusFilter) params.set('status', statusFilter);
+        if (roleFilter) params.set('role', roleFilter);
+        if (branchFilter) params.set('branch', branchFilter);
+        if (departmentFilter) params.set('department', departmentFilter);
+        if (deviceFilter) params.set('deviceSetupStatus', deviceFilter);
 
-      const [uRes, bRes, dRes, lRes, fRes] = await Promise.all([
-        apiRequest<{ data: SafeUser[] }>(`/api/users?${params.toString()}`),
-        apiRequest<{ data: BranchDoc[] }>('/api/branches'),
-        apiRequest<{ data: DepartmentDoc[] }>('/api/departments'),
-        apiRequest<{ data: LocationDoc[] }>('/api/locations').catch(() => ({ data: [] })),
-        apiRequest<{ data: FormTemplateDoc[] }>('/api/forms').catch(() => ({ data: [] })),
-      ]);
-      setUsers(uRes.data);
-      setBranches(bRes.data);
-      setDepartments(dRes.data);
-      setLocations(lRes.data);
-      setForms(fRes.data);
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load users', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, statusFilter, roleFilter, branchFilter, departmentFilter, deviceFilter, pushToast]);
+        const [uRes, bRes, dRes, lRes, fRes] = await Promise.all([
+          apiRequest<{ data: SafeUser[] }>(`/api/users?${params.toString()}`),
+          apiRequest<{ data: BranchDoc[] }>('/api/branches'),
+          apiRequest<{ data: DepartmentDoc[] }>('/api/departments'),
+          apiRequest<{ data: LocationDoc[] }>('/api/locations').catch(() => ({ data: [] })),
+          apiRequest<{ data: FormTemplateDoc[] }>('/api/forms').catch(() => ({ data: [] })),
+        ]);
+        setUsers(uRes.data);
+        setBranches(bRes.data);
+        setDepartments(dRes.data);
+        setLocations(lRes.data);
+        setForms(fRes.data);
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load users', 'error');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [search, statusFilter, roleFilter, branchFilter, departmentFilter, deviceFilter, pushToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useRealtimeSubscription(
+    ['user', 'branch', 'saved_location'],
+    () => {
+      void loadData({ silent: true });
+    },
+    () => {
+      void loadData({ silent: true });
+    }
+  );
+
+  useFallbackPolling(() => {
+    void loadData({ silent: true });
+  }, true);
 
   const openCreateWizard = () => {
     setEditingUser(null);
