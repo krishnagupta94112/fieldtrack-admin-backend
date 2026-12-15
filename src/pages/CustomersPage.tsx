@@ -9,6 +9,7 @@ import {
   MapPin,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Tag,
   Trash2,
@@ -23,6 +24,9 @@ import type { CustomerDoc, VisitDoc } from '../../server/types';
 
 interface EnrichedCustomer extends CustomerDoc {
   assignedToName: string | null;
+  assignedUserId?: string | null;
+  unassigned?: boolean;
+  assignmentStatus?: 'assigned' | 'unassigned';
 }
 
 interface CoverageSummary {
@@ -48,6 +52,7 @@ export function CustomersPage() {
   const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [users, setUsers] = useState<SafeUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -89,38 +94,70 @@ export function CustomersPage() {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<CsvImportResponse | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (assigneeFilter) params.set('assignee', assigneeFilter);
-      if (statusFilter) params.set('status', statusFilter);
-      if (tagFilter) params.set('tag', tagFilter);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+      try {
+        const params = new URLSearchParams();
+        if (search.trim()) params.set('search', search.trim());
+        if (assigneeFilter) params.set('assignee', assigneeFilter);
+        if (statusFilter) params.set('status', statusFilter);
+        if (tagFilter) params.set('tag', tagFilter);
 
-      const [cRes, uRes] = await Promise.all([
-        apiRequest<{
-          data: EnrichedCustomer[];
-          coverage: CoverageSummary;
-          tags?: string[];
-          availableTags?: string[];
-        }>(`/api/customers?${params.toString()}`),
-        apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
-      ]);
-      setCustomers(cRes.data ?? []);
-      setCoverage(cRes.coverage ?? null);
-      setAvailableTags(cRes.tags ?? cRes.availableTags ?? []);
-      setUsers((uRes.data ?? []).filter((u) => u.status === 'active'));
-    } catch (err) {
-      pushToast(err instanceof ApiError ? err.message : 'Failed to load customers', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, assigneeFilter, statusFilter, tagFilter, pushToast]);
+        const [cRes, uRes] = await Promise.all([
+          apiRequest<{
+            data: EnrichedCustomer[];
+            coverage: CoverageSummary;
+            tags?: string[];
+            availableTags?: string[];
+          }>(`/api/customers?${params.toString()}`),
+          apiRequest<{ data: SafeUser[] }>('/api/users?limit=100'),
+        ]);
+        setCustomers(cRes.data ?? []);
+        setCoverage(cRes.coverage ?? null);
+        setAvailableTags(cRes.tags ?? cRes.availableTags ?? []);
+        setUsers((uRes.data ?? []).filter((u) => u.status === 'active'));
+      } catch (err) {
+        if (!silent) {
+          pushToast(err instanceof ApiError ? err.message : 'Failed to load customers', 'error');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        } else {
+          setRefreshing(false);
+        }
+      }
+    },
+    [search, assigneeFilter, statusFilter, tagFilter, pushToast]
+  );
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Real-time background sync so mobile-added or claimed customers appear automatically
+  useEffect(() => {
+    const refreshIfIdle = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (modalOpen || importOpen || Boolean(historyModal)) return;
+      void loadData({ silent: true });
+    };
+
+    const intervalId = window.setInterval(refreshIfIdle, 10_000);
+    window.addEventListener('focus', refreshIfIdle);
+    document.addEventListener('visibilitychange', refreshIfIdle);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshIfIdle);
+      document.removeEventListener('visibilitychange', refreshIfIdle);
+    };
+  }, [loadData, modalOpen, importOpen, historyModal]);
 
   const openCreate = () => {
     setEditing(null);
@@ -221,7 +258,7 @@ export function CustomersPage() {
       const res = await apiRequest<{
         customer: CustomerDoc;
         visits: Array<VisitDoc & { employeeName: string }>;
-      }>(`/api/customers/${c._id}/history`);
+      }>(`/api/customers/${c._id}`);
       setHistoryModal(res);
     } catch (err) {
       pushToast(err instanceof ApiError ? err.message : 'Failed to load history', 'error');
@@ -292,6 +329,16 @@ export function CustomersPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            data-testid="refresh-customers-btn"
+            onClick={() => void loadData({ silent: true })}
+            aria-label="Refresh customers"
+            className="btn-secondary-glass rounded-full px-3.5 py-2.5 text-xs font-bold flex items-center gap-1.5 min-h-[42px] cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
           {can('customers', 'export') && (
             <button
               type="button"
@@ -409,6 +456,7 @@ export function CustomersPage() {
           className="glass-input rounded-full px-3.5 py-2 text-xs font-semibold min-h-[38px]"
         >
           <option value="">All Owners</option>
+          <option value="unassigned">Unassigned</option>
           {users.map((u) => (
             <option key={u._id} value={u._id}>
               {u.name}
@@ -443,7 +491,10 @@ export function CustomersPage() {
       {/* Table */}
       <div className="glass-panel rounded-[26px] overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
+          <table
+            data-testid="customers-table"
+            className="w-full text-left border-collapse text-sm"
+          >
             <thead>
               <tr className="border-b border-slate-900/10 dark:border-white/12 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <th className="py-3.5 pl-5 pr-3">Customer</th>
@@ -473,6 +524,7 @@ export function CustomersPage() {
                 customers.map((c) => (
                   <tr
                     key={c._id}
+                    data-testid={`customer-row-${c.code}`}
                     className="hover:bg-white/40 dark:hover:bg-white/6 transition-colors"
                   >
                     <td className="py-3.5 pl-5 pr-3">
@@ -508,7 +560,16 @@ export function CustomersPage() {
                       )}
                     </td>
                     <td className="py-3.5 px-3 text-xs">
-                      <div className="font-semibold">{c.assignedToName || 'Unassigned'}</div>
+                      {c.assignedTo && c.assignedToName ? (
+                        <div className="font-semibold">{c.assignedToName}</div>
+                      ) : (
+                        <span
+                          data-testid="unassigned-badge"
+                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35"
+                        >
+                          Unassigned
+                        </span>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-1">
                         {(c.tags ?? []).slice(0, 3).map((t) => (
                           <span

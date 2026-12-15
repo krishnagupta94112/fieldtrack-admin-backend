@@ -105,19 +105,20 @@ export class LocalDiskStorageProvider implements StorageProvider {
 
 export const storageProvider = new LocalDiskStorageProvider();
 
-const maxUploadMb = Number(process.env.MAX_UPLOAD_MB || 5);
+export const MAX_UPLOAD_MB = Math.max(1, Number(process.env.MAX_UPLOAD_MB || 5));
+export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
 export const photoUploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    fileSize: MAX_UPLOAD_BYTES,
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_IMAGE_MIME_MAP[file.mimetype.toLowerCase()]) {
       cb(null, true);
     } else {
-      cb(new Error('Only JPEG, PNG, and WebP images are permitted (max 5MB).'));
+      cb(new Error(`Only JPEG, PNG, and WebP images are permitted (max ${MAX_UPLOAD_MB}MB).`));
     }
   },
 });
@@ -125,14 +126,18 @@ export const photoUploadMiddleware = multer({
 export const attachmentUploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    fileSize: MAX_UPLOAD_BYTES,
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_ATTACHMENT_MIME_MAP[file.mimetype.toLowerCase()]) {
       cb(null, true);
     } else {
-      cb(new Error('Only JPEG, PNG, WebP images and PDF attachments are permitted (max 5MB).'));
+      cb(
+        new Error(
+          `Only JPEG, PNG, WebP images and PDF attachments are permitted (max ${MAX_UPLOAD_MB}MB).`
+        )
+      );
     }
   },
 });
@@ -140,14 +145,18 @@ export const attachmentUploadMiddleware = multer({
 export const formFilesUploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: Math.max(1, maxUploadMb) * 1024 * 1024,
+    fileSize: MAX_UPLOAD_BYTES,
     files: 8,
   },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_ATTACHMENT_MIME_MAP[file.mimetype.toLowerCase()]) {
       cb(null, true);
     } else {
-      cb(new Error('Only JPEG, PNG, WebP images and PDF files are permitted (max 5MB).'));
+      cb(
+        new Error(
+          `Only JPEG, PNG, WebP images and PDF files are permitted (max ${MAX_UPLOAD_MB}MB).`
+        )
+      );
     }
   },
 });

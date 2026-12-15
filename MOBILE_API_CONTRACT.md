@@ -5,7 +5,7 @@
 
 ---
 
-## Endpoint Count Summary (Exact Code Count: **111 Endpoints**)
+## Endpoint Count Summary (Exact Code Count: **112 Endpoints**)
 
 | # | Group | Source File(s) | Route Count |
 | --- | --- | --- | ---: |
@@ -15,10 +15,10 @@
 | 4 | [Admin Data, Tracking, Visits & Attendance Reports](#5-admin-data-tracking-visits--attendance-reports-7-endpoints) | `server/routes/adminData.ts` | **7** |
 | 5 | [Admin Phase 2 — Tasks, Customers, Locations, Leave, Reimbursement, Ready Reports, Forms](#6-admin-phase-2-endpoints-47-endpoints) | `tasksCustomersLocations.ts` (17), `leaveReimbursement.ts` (16), `readyReportsForms.ts` (14) | **47** |
 | 6 | [Mobile Phase 1](#7-mobile-phase-1-9-endpoints) | `server/routes/mobile.ts` | **9** |
-| 7 | [Mobile Phase 2 (Tasks, Customers, Locations, Leave, Reimbursement, Forms)](#8-mobile-phase-2-18-endpoints) | `server/routes/mobilePhase2.ts` | **18** |
+| 7 | [Mobile Phase 2 (Tasks, Customers, Locations, Leave, Reimbursement, Forms)](#8-mobile-phase-2-19-endpoints) | `server/routes/mobilePhase2.ts` | **19** |
 | 8 | [Manager Endpoints (Cross-Reference)](#9-manager-endpoints-cross-reference--subtree-scoping) | *(Uses existing Admin/Tracking/Approval routes with Manager JWT)* | *(0 separate)* |
 | 9 | [File / Photo Serving & Health](#10-file--photo-serving--system-health-2-endpoints) | `server.ts` | **2** |
-| | **TOTAL** | | **111** |
+| | **TOTAL** | | **112** |
 
 ---
 
@@ -87,9 +87,10 @@ Every error response is JSON with an `error` string (plus optional `details`, `c
   - Inactive/suspended account: `{"error": "Account is suspended. Contact your administrator."}`
   - Employee hitting admin route: `{"error": "Employee accounts cannot access admin endpoints. Use the mobile API."}`
   - Missing RBAC permission: `{"error": "Insufficient permissions: role \"manager\" cannot delete tasks."}`
-- **Multer / Global API Error Handler (`server.ts:107-126`)**:
-  - File exceeds limit (`400`): `{"error": "Uploaded file exceeds maximum allowed size (5MB)."}`
-  - Disallowed MIME (`400`): `{"error": "Only JPEG, PNG, and WebP images are permitted (max 5MB)."}` (or attachment/form variant)
+- **Multer / Global API Error Handler (`server.ts`)**:
+  - File exceeds limit (**`413 Payload Too Large`**): `{"error": "Uploaded file exceeds maximum allowed size (5MB).", "code": "FILE_TOO_LARGE", "maxSizeBytes": 5242880}`
+  - Too many files (`400`): `{"error": "Too many files uploaded in a single request.", "code": "TOO_MANY_FILES"}`
+  - Disallowed MIME (`400`): `{"error": "Only JPEG, PNG, and WebP images are permitted (max 5MB).", "code": "UNSUPPORTED_FILE_TYPE"}` (or attachment/form variant)
   - Unhandled exception (`500`): `{"error": "Internal server error."}`
 - **Unknown `/api/*` Route (`404`)**: `{"error": "API endpoint not found."}`
 
@@ -100,12 +101,12 @@ Applied via `express-rate-limit` (`standardHeaders: true`, `legacyHeaders: false
 - All other endpoints: no rate-limit middleware configured.
 
 ### 1.5 Date, Time & Timezone Conventions
-- **Timestamps**: ISO-8601 UTC strings (e.g., `"2026-12-13T03:35:00.000Z"`). Zod `.datetime()` requires a timezone offset or `Z` suffix (e.g. `2026-12-13T09:05:00+05:30` or `2026-12-13T03:35:00.000Z`).
+- **Timestamps**: All client-supplied timestamps (`attendance/in`, `attendance/out`, `visits/checkin`, `visits/:id/checkout`, `locations/batch`) accept **both** ISO-8601 strings **with timezone offset** (e.g., `"2026-12-15T15:31:00+05:30"`) **and** UTC `"Z"` strings (e.g., `"2026-12-15T10:01:00.000Z"`), validated with `z.string().datetime({ offset: true })` (`server/utils/mobileValidation.ts`) and normalized to canonical UTC ISO strings before storage. Validation rejections are logged server-side with `endpoint`, `userId`, and `fieldErrors` (never secrets/tokens) and returned in `400` responses under `details.fieldErrors`.
 - **Calendar Dates**: `YYYY-MM-DD` evaluated in the company's IANA timezone (`company.timezone`, default `"Asia/Kolkata"`).
 - **Shift / Schedule / Due Times**: 24-hour `HH:mm` strings (regex `/^\d{2}:\d{2}$/`), e.g., `"09:00"`, `"18:00"`.
 - **Work Days**: Array of integers `0..6` where `0 = Sunday`, `1 = Monday`, ..., `6 = Saturday` (default `[1, 2, 3, 4, 5, 6]`).
 - **Client-Accepted vs. Server-Computed Fields**:
-  - Client may send optional ISO `time` on attendance IN/OUT and visit check-in/check-out (defaults to `new Date().toISOString()` on server).
+  - Client may send optional ISO `time` (with offset or `Z`) on attendance IN/OUT and visit check-in/check-out (defaults to `new Date().toISOString()` on server).
   - Server **always computes**: `date` (from timestamp in company timezone), `lateByMinutes`, `earlyByMinutes`, `totalWorkMinutes`, `totalDistanceKm` (Haversine over non-mock points, ignoring jitter `< 8m` when `speedKmh < 1`, never interpolating across gaps `> 15 min`), `locationGapMinutes`, `waitingMinutes` (stationary `> 10 min` within `65m` outside visits), `mockLocationCount`, visit `durationMinutes` (min `1`), visit `distanceFromPreviousKm`, `geofenceFlagged`, `geofenceDistanceMeters`, leave `daysCount`, and travel KM reimbursement `amount` (`round(distanceKm * ratePerKm, 2)`) + `exceedsTrackedFlag` (`claimedKm > trackedKm * 1.2`).
 
 ### 1.6 Location Batch Contract (`POST /api/mobile/locations/batch`)
@@ -120,13 +121,14 @@ Applied via `express-rate-limit` (`standardHeaders: true`, `legacyHeaders: false
   - Mock points (`isMock: true`): stored in `locationPoints`, excluded from `totalDistanceKm` and `segments`, counted in `mockLocationCount`, and trigger a `mock-location` notification.
 
 ### 1.7 Photo & File Uploads
-- **Request Body Size Limit (JSON/urlencoded)**: `2mb` (`server.ts:69-70`).
-- **Multipart File Size Limit**: `MAX_UPLOAD_MB` env var (default **`5MB`** per file).
+- **Request Body Size Limit (JSON/urlencoded)**: `2mb` (`server.ts`).
+- **Multipart File Size Limit**: `MAX_UPLOAD_MB` env var (default **`5MB`** per file). Uploads exceeding the limit return HTTP **`413 Payload Too Large`** with `{"error": "...", "code": "FILE_TOO_LARGE", "maxSizeBytes": 5242880}`.
+- **Storage Policy**: Files are stored on disk under `uploads/` (`LocalDiskStorageProvider`); only the relative URL path (`/uploads/<filename>`) is persisted in MongoDB / JSON store (binaries are never stored in the database).
 - **Allowed MIME Types**:
   - `photoUploadMiddleware` (visit check-in, visit check-out, task complete — max **1** file, field name **`photo`**): `image/jpeg`, `image/jpg`, `image/png`, `image/webp`.
   - `attachmentUploadMiddleware` (leave apply field **`attachment`**, reimbursement submit field **`receipt`** — max **1** file): `image/jpeg`, `image/jpg`, `image/png`, `image/webp`, `application/pdf`.
   - `formFilesUploadMiddleware` (form submit `.any()` — max **8** files, field name = **`<field.id>`**): `image/jpeg`, `image/jpg`, `image/png`, `image/webp`, `application/pdf`.
-  - Form submissions also accept base64 data URLs (`data:image/(png|jpeg|jpg|webp);base64,...`, max 5MB decoded) inside `answers[field.id]` for `photo` and `signature` fields.
+  - Form submissions also accept base64 data URLs (`data:image/(png|jpeg|jpg|webp);base64,...`, decoded and saved to `uploads/`, max `MAX_UPLOAD_MB` — returns `413 FILE_TOO_LARGE` if exceeded) inside `answers[field.id]` for `photo` and `signature` fields.
 - **Returned File URL Format**: Relative path `/uploads/<prefix>-<timestampMs>-<randomHex>.<ext>` (e.g., `/uploads/visit-1765601234567-a1b2c3d4e5f67890.jpg`). Prepend the server base URL to load images.
 - **File Serving Auth**: `GET /uploads/:filename` requires **NO authentication** (public static delivery with path-traversal confinement).
 
@@ -263,11 +265,11 @@ Source: `server/routes/authCompany.ts` (mounted at `/api`).
 - **Who can call**: `public` — only `super_admin`, `admin`, `manager` accounts succeed (`employee` is rejected with `403`). Rate-limited (`60 req / 15 min`).
 - **Query parameters**: None.
 - **Request body** (`application/json`):
-  - `email`: `string` (required, trimmed, min 3 — matches `user.email` case-insensitively OR exact `user.phone`)
+  - `identifier` (or legacy alias `email` / `phone`): `string` (required, trimmed, min 3 — matches `user.email` case-insensitively OR normalized `user.phone`; formats such as `9410460640`, `+919410460640`, `+91 94104-60640`, and `09410460640` normalize to the same mobile number)
   - `password`: `string` (required, min 1)
 - **Success response (`200 OK`)**: Same shape as `2.1` (`{ token, user, company, permissions }`).
 - **Error responses**:
-  - `400`: `{"error": "Email and password are required."}`
+  - `400`: `{"error": "Email or mobile number and password are required."}`
   - `401`: `{"error": "Invalid credentials."}`
   - `403`: `{"error": "Account is <status>."}` or `{"error": "Employee accounts must sign in using the mobile app (/api/mobile/login)."}`
   - `429`: `{"error": "Too many authentication attempts. Please try again later."}`
@@ -1040,7 +1042,7 @@ All 47 endpoints below require `requireAuth` + `requireAdminPanelAccess` (`emplo
 
 #### 6.2.1 `GET /api/customers`
 - **Who can call**: `super_admin`, `admin`, `manager` (`customers:view`; managers see unassigned customers + subtree-assigned customers). Header: `Authorization: Bearer <JWT>`.
-- **Query parameters** (all optional): `search`, `status` (`active|inactive`), `assignee` (`userId`), `tag`.
+- **Query parameters** (all optional): `search`, `status` (`active|inactive`), `assignee` (`userId` OR `'unassigned'`), `tag`.
 - **Success response (`200 OK`)**:
   ```json
   {
@@ -1058,6 +1060,9 @@ All 47 endpoints below require `requireAuth` + `requireAdminPanelAccess` (`emplo
         "longitude": 77.6408,
         "radiusMeters": 150,
         "assignedTo": "675c1a2b3c4d5e6f7a8b9c11",
+        "assignedUserId": "675c1a2b3c4d5e6f7a8b9c11",
+        "unassigned": false,
+        "assignmentStatus": "assigned",
         "tags": ["distributor", "tier-1"],
         "status": "active",
         "notes": "Key West Bengaluru distributor",
@@ -1080,7 +1085,7 @@ All 47 endpoints below require `requireAuth` + `requireAdminPanelAccess` (`emplo
     }
   }
   ```
-  Nullable fields: `latitude`, `longitude`, `assignedTo`, `lastVisitAt`, `assignedToName`.
+  Nullable fields: `latitude`, `longitude`, `assignedTo`, `assignedUserId`, `lastVisitAt`, `assignedToName`.
 - **Error responses**: `401`, `403`, `500`.
 
 #### 6.2.2 `GET /api/customers/export.csv`
@@ -1701,7 +1706,7 @@ Source: `server/routes/mobile.ts` (mounted at `/api/mobile`). All routes except 
 - **Who can call**: `public` — works for **ALL active roles** (`employee`, `manager`, `admin`, `super_admin`). Rate-limited (`60 req / 15 min`).
 - **Query parameters**: None.
 - **Request body** (`application/json`):
-  - `phone`: `string` (required, trimmed, min 5 — matches exact `user.phone` OR case-insensitive `user.email`)
+  - `identifier` (or alias `phone` / `email`): `string` (required, trimmed, min 3 — matches normalized `user.phone` across formats like `9410460640`, `+919410460640`, `+91 94104-60640`, `09410460640` OR case-insensitive `user.email`)
   - `password`: `string` (required, min 1)
 - **Success response (`200 OK`)**:
   ```json
@@ -1853,7 +1858,14 @@ Source: `server/routes/mobile.ts` (mounted at `/api/mobile`). All routes except 
   ```
   Nullable fields on `AttendanceDayDoc`: `inTime`, `inLocation`, `outTime`, `outLocation`, `lastLocationAt`, `lastLocation`, `lastBatteryLevel`.
 - **Error responses**:
-  - `400` (Validation): `{"error": "Invalid attendance IN payload", "details": {...}}`
+  - `400` (Validation): `{"error": "Invalid attendance IN payload", "details": { "formErrors": [], "fieldErrors": { ... } }}` (also logged server-side with `endpoint`, `userId`, and `fieldErrors`, never secrets)
+  - `400` (**Missing geofence coordinates/radius** when `config.attendanceMethod === 'location-restricted'`):
+    ```json
+    {
+      "error": "No valid attendance geofence coordinates/radius configured for your account or branch. Ask your administrator to set a branch/location pin.",
+      "code": "MISSING_ATTENDANCE_GEOFENCE"
+    }
+    ```
   - `400` (**Outside geofence** when `config.attendanceMethod === 'location-restricted'`):
     ```json
     {
@@ -1970,14 +1982,15 @@ Source: `server/routes/mobile.ts` (mounted at `/api/mobile`). All routes except 
   - `location` (JSON string/object) OR flat `lat` + `lng` + optional `address` (defaults to `visit.checkinLocation` if omitted)
 - **Success response (`200 OK`)**: `{ "visit": VisitDoc (status: "completed", checkoutTime, checkoutLocation, durationMinutes >= 1) }`.
 - **Error responses**:
-  - `400`: `{"error": "Invalid visit checkout payload", "details": {...}}` or Multer `400`
+  - `400`: `{"error": "Invalid visit checkout payload", "details": {...}}` or Multer MIME/field error
   - `401`, `403`
   - `404`: `{"error": "Visit not found."}`
   - `409`: `{"error": "Visit has already been checked out."}`
+  - `413`: `{"error": "Uploaded file exceeds maximum allowed size (5MB).", "code": "FILE_TOO_LARGE", "maxSizeBytes": 5242880}`
   - `500`.
 - **Side effects**:
   1. Marks visit `completed`, computes `durationMinutes` (min `1`), recomputes `AttendanceDay` totals.
-  2. Updates linked `customer.lastVisitAt` and `customer.totalVisits`. *(**Known Code Bug in `mobile.ts:755-774`**: the customer update block is currently duplicated in source code, causing `customer.totalVisits` to increment by **2** on checkout instead of 1 — see Section 11.)*
+  2. Updates linked `customer.lastVisitAt` and increments `customer.totalVisits` by 1.
   3. Sends `checkout` notification to admins + reporting manager.
 
 ### 7.8 `POST /api/mobile/locations/batch`
@@ -2050,9 +2063,9 @@ Source: `server/routes/mobile.ts` (mounted at `/api/mobile`). All routes except 
 
 ---
 
-## 8. Mobile Phase 2 (18 Endpoints)
+## 8. Mobile Phase 2 (19 Endpoints)
 
-Source: `server/routes/mobilePhase2.ts` (mounted at `/api/mobile`). All 18 routes require `Authorization: Bearer <JWT>` and work for any active authenticated role (`employee`, `manager`, `admin`, `super_admin`), scoped strictly to `req.currentUser` and `req.currentUser.companyId`.
+Source: `server/routes/mobilePhase2.ts` (mounted at `/api/mobile`). All 19 routes require `Authorization: Bearer <JWT>` and work for any active authenticated role (`employee`, `manager`, `admin`, `super_admin`), scoped strictly to `req.currentUser` and `req.currentUser.companyId`.
 
 ### 8.1 Mobile Tasks (4 Endpoints)
 
@@ -2153,22 +2166,28 @@ Source: `server/routes/mobilePhase2.ts` (mounted at `/api/mobile`). All 18 route
 
 ---
 
-### 8.2 Mobile Customers & Locations (4 Endpoints)
+### 8.2 Mobile Customers & Locations (5 Endpoints)
 
 #### 8.2.1 `GET /api/mobile/customers`
 - **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Header: `Authorization: Bearer <JWT>`.
+- **Visibility Rule**: Strictly scoped to `companyId` from the verified JWT. Returns **ONLY** active company customers where `assignedTo === currentUser._id` **OR** `assignedTo === null` (unassigned). Customers assigned to other employees are never returned. Sorted newest-first (`createdAt` descending).
 - **Query parameters** (all optional):
-  - `mine`: `'true' | 'false'` (default `'false'`. **Note**: when `mine=true`, returns active customers assigned to the user **AND unassigned customers** where `assignedTo === null`!)
+  - `mine`: `'true' | 'false'` (default `'false'`. When `'true'`, returns strictly customers assigned to the caller (`assignedTo === currentUser._id`), excluding unassigned customers.)
+  - `unassigned`: `'true' | 'false'` (default `'false'`. When `'true'`, returns strictly unassigned company customers (`assignedTo === null`).)
   - `search`: `string` (matches `name`, `code`, `contactPerson`, `phone`, `address`)
   - `tag`: `string` (exact case-insensitive match in `tags[]`)
-- **Success response (`200 OK`)**: `{ "data": CustomerDoc[] }` (only `status === 'active'` customers).
+- **Success response (`200 OK`)**: `{ "data": MobileCustomerDoc[] }` where each item extends `CustomerDoc` with:
+  - `assignedTo`: `string | null`
+  - `assignedUserId`: `string | null` (alias of `assignedTo`)
+  - `unassigned`: `boolean` (`true` when `assignedTo === null`)
+  - `assignmentStatus`: `'assigned' | 'unassigned'`
 - **Error responses**: `401`, `403`, `500`.
 
 #### 8.2.2 `POST /api/mobile/customers`
 - **Who can call**: `employee`, `manager`, `admin`, `super_admin` (only if `company.featureSwitches.employeeCanAddCustomers !== false`). Header: `Authorization: Bearer <JWT>`.
 - **Request body** (`application/json`):
   - `name`: `string` (req, min 2, max 160)
-  - `code`: `string` (opt, max 40; auto-generated `CUST-10X` if empty)
+  - `code`: `string` (opt, max 40; collision-free auto-generated `CUST-010X` if empty)
   - `contactPerson`: `string` (opt, max 120, default `""`)
   - `phone`: `string` (req, min 7, max 24)
   - `email`: `string` (opt, valid email or `""`, default `""`)
@@ -2178,21 +2197,40 @@ Source: `server/routes/mobilePhase2.ts` (mounted at `/api/mobile`). All 18 route
   - `radiusMeters`: `number` (`30..5000`, default `150`)
   - `tags`: `string[]` (items max 40, default `[]`)
   - `notes`: `string` (opt, max 1000, default `""`)
-- **Success response (`201 Created`)**: `{ "customer": CustomerDoc (assignedTo: currentUser._id, status: "active") }`.
-- **Error responses**: `400`, `401`, `403` (`Company policy does not allow employees to add customers.`), `409` (`Customer code "CUST-..." already exists.`), `500`.
+  - *(Note: `companyId` is always forced from the verified JWT; any client-sent `companyId` is ignored. The new customer appears in Admin Customers immediately.)*
+- **Success response (`201 Created`)**: `{ "customer": MobileCustomerDoc (assignedTo: currentUser._id, assignedUserId: currentUser._id, unassigned: false, assignmentStatus: "assigned", status: "active") }`.
+- **Error responses**: `400` (`details.fieldErrors`), `401`, `403` (`Company policy does not allow employees to add customers.`), `409` (`Customer code "CUST-..." already exists.`), `500`.
 
-#### 8.2.3 `GET /api/mobile/customers/:id/history`
+#### 8.2.3 `POST /api/mobile/customers/:id/claim`
+- **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Header: `Authorization: Bearer <JWT>`.
+- **Purpose**: Atomically claims an **unassigned** active customer within the caller's company (`findOneAndUpdate` on `{ _id, companyId, status: 'active', assignedTo: null }` in MongoDB). Once claimed, the customer disappears from all other users' `GET /api/mobile/customers` lists and remains in the winner's list with `unassigned: false`.
+- **Request body**: None.
+- **Success response (`200 OK`)**: `{ "customer": MobileCustomerDoc (assignedTo: currentUser._id, assignedUserId: currentUser._id, unassigned: false, assignmentStatus: "assigned") }`.
+- **Error responses**:
+  - `401`, `403`
+  - `404`: `{"error": "Customer not found."}` (missing, inactive, or belongs to another company)
+  - `409` (**Concurrent or already claimed**):
+    ```json
+    {
+      "error": "Customer is already assigned to a user.",
+      "code": "ALREADY_ASSIGNED",
+      "assignedUserId": "675c1a2b3c4d5e6f7a8b9c11"
+    }
+    ```
+  - `500`.
+
+#### 8.2.4 `GET /api/mobile/customers/:id/history`
 - **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Header: `Authorization: Bearer <JWT>`.
 - **Success response (`200 OK`)**:
   ```json
   {
-    "customer": { "...CustomerDoc..." },
+    "customer": { "...MobileCustomerDoc..." },
     "visits": [ "...VisitDoc[] sorted newest checkinTime first..." ]
   }
   ```
 - **Error responses**: `401`, `403`, `404` (`Customer not found.`), `500`.
 
-#### 8.2.4 `GET /api/mobile/locations`
+#### 8.2.5 `GET /api/mobile/locations`
 - **Who can call**: `employee`, `manager`, `admin`, `super_admin`. Header: `Authorization: Bearer <JWT>`.
 - **Query parameters**:
   - `all`: `'true' | 'false'` (optional, default `'false'`; when `'false'`, returns active locations with empty `assignedUserIds` OR containing `currentUser._id`).
@@ -2446,21 +2484,21 @@ Every difference found between `README.md` and the actual server code, plus impo
 9. `POST /api/mobile/locations/batch` (`mobile.ts:806`)
 10. `GET /api/mobile/me/today` (`mobile.ts:909`)
 11. `POST /api/mobile/tasks` (`mobilePhase2.ts:130`)
-12. `POST /api/mobile/customers` (`mobilePhase2.ts:495`)
-13. `GET /api/mobile/locations` (`mobilePhase2.ts:561`)
-14. `POST /api/mobile/leave/:id/cancel` (`mobilePhase2.ts:740`)
-15. `GET /api/mobile/reimbursement/mine` (`mobilePhase2.ts:915`)
-16. `GET /api/mobile/forms/submissions/mine` (`mobilePhase2.ts:943`)
+12. `POST /api/mobile/customers` (`mobilePhase2.ts`)
+13. `POST /api/mobile/customers/:id/claim` (`mobilePhase2.ts`)
+14. `GET /api/mobile/locations` (`mobilePhase2.ts`)
+15. `POST /api/mobile/leave/:id/cancel` (`mobilePhase2.ts`)
+16. `GET /api/mobile/reimbursement/mine` (`mobilePhase2.ts`)
+17. `GET /api/mobile/forms/submissions/mine` (`mobilePhase2.ts`)
 
 ### 11.3 Important Behavioral Quirks & Existing Code Bugs to Handle on Android
-1. **Duplicate Customer Visit Increment on Checkout (`server/routes/mobile.ts:755-774`)**: The block incrementing `customer.totalVisits` on `POST /api/mobile/visits/:id/checkout` appears twice in `mobile.ts`, so completing a customer-linked visit currently increments `customer.totalVisits` by **2** instead of 1.
-2. **Device Binding Is Not Enforced Server-Side on Attendance/Visits**: `POST /api/mobile/attendance/in` and other mobile endpoints do NOT check `user.deviceSetupStatus === 'active'`. Android must inspect `deviceSetupStatus` from `/api/mobile/login` and `/api/mobile/config` and gate attendance/tracking until `'active'`.
-3. **Silent Point Drop in `/api/mobile/locations/batch`**: Points whose `timestamp` falls on a date without an existing `AttendanceDay` row are silently skipped (not counted in `accepted` or `duplicates`, no error returned). Always flush Attendance IN before flushing location points for that date.
-4. **`/api/mobile/me/today` Status on Approved Leave Days**: If an approved leave already created an `AttendanceDay` for today (`status: "leave"`, `inTime: null`, `outTime: null`), `GET /api/mobile/me/today` currently returns top-level `status: "active"` because it checks `day.outTime ? 'checked-out' : 'active'`. Android should check `attendanceDay?.inTime != null` before treating the shift as actively clocked IN.
-5. **Inconsistent Leave Insufficient-Balance Error Code**: `POST /api/mobile/leave/apply` returns `code: "INSUFFICIENT_BALANCE"` (with `availableDays` & `requestedDays`), whereas `POST /api/leave/requests/:id/approve` returns `code: "INSUFFICIENT_LEAVE_BALANCE"`.
-6. **Reimbursement `receiptRequired` Not Enforced Server-Side**: `POST /api/mobile/reimbursement` accepts requests without a `receipt` file even when `ReimbursementSettings.receiptRequired === true`. Android should enforce the receipt attachment client-side based on `GET /api/mobile/reimbursement/rates`.
-7. **`GET /api/mobile/customers?mine=true` Includes Unassigned Customers**: Returns customers where `assignedTo === user._id` OR `assignedTo === null`.
-8. **Response Wrapping Inconsistency Between Admin & Mobile**:
+1. **Device Binding Is Not Enforced Server-Side on Attendance/Visits**: `POST /api/mobile/attendance/in` and other mobile endpoints do NOT check `user.deviceSetupStatus === 'active'`. Android must inspect `deviceSetupStatus` from `/api/mobile/login` and `/api/mobile/config` and gate attendance/tracking until `'active'`.
+2. **Silent Point Drop in `/api/mobile/locations/batch`**: Points whose `timestamp` falls on a date without an existing `AttendanceDay` row are silently skipped (not counted in `accepted` or `duplicates`, no error returned). Always flush Attendance IN before flushing location points for that date.
+3. **`/api/mobile/me/today` Status on Approved Leave Days**: If an approved leave already created an `AttendanceDay` for today (`status: "leave"`, `inTime: null`, `outTime: null`), `GET /api/mobile/me/today` currently returns top-level `status: "active"` because it checks `day.outTime ? 'checked-out' : 'active'`. Android should check `attendanceDay?.inTime != null` before treating the shift as actively clocked IN.
+4. **Inconsistent Leave Insufficient-Balance Error Code**: `POST /api/mobile/leave/apply` returns `code: "INSUFFICIENT_BALANCE"` (with `availableDays` & `requestedDays`), whereas `POST /api/leave/requests/:id/approve` returns `code: "INSUFFICIENT_LEAVE_BALANCE"`.
+5. **Reimbursement `receiptRequired` Not Enforced Server-Side**: `POST /api/mobile/reimbursement` accepts requests without a `receipt` file even when `ReimbursementSettings.receiptRequired === true`. Android should enforce the receipt attachment client-side based on `GET /api/mobile/reimbursement/rates`.
+6. **Customer Visibility & Unassigned Pool (`GET /api/mobile/customers`)**: Default returns assigned-to-me + unassigned customers (never other users' assigned customers), with `unassigned: true` / `assignedUserId: null` on unassigned rows. Pass `?mine=true` for strictly assigned-to-me or `?unassigned=true` for strictly unassigned, and call `POST /api/mobile/customers/:id/claim` to claim atomically (`409 ALREADY_ASSIGNED` if another user claimed it first).
+7. **Response Wrapping Inconsistency Between Admin & Mobile**:
    - `GET /api/reimbursements/settings` returns `{ "settings": ReimbursementSettingsDoc }`, whereas `GET /api/mobile/reimbursement/rates` returns `ReimbursementSettingsDoc` directly at the top level.
    - `GET /api/company`, `GET /api/users/:id`, `POST /api/branches`, `POST /api/departments` return the document directly, whereas Phase 2 endpoints wrap objects (`{ task }`, `{ customer }`, `{ location }`, `{ request }`, `{ claim }`, `{ form }`, `{ submission }`).
 9. **Duplicate Syntax Artifacts Noted in Pre-Existing Backend Files** (do not affect contract paths, noted for backend hygiene):

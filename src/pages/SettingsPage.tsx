@@ -919,6 +919,36 @@ export function SettingsPage() {
             </div>
           </div>
 
+          <div className="rounded-xl px-3.5 py-2.5 bg-white/35 dark:bg-white/5 border border-slate-900/8 dark:border-white/10">
+            <div className="flex items-center justify-between text-xs mb-1.5">
+              <label htmlFor="branch-radius-slider" className="font-semibold text-slate-600 dark:text-slate-300">
+                Geofence Radius Slider
+              </label>
+              <span className="font-mono-tabular font-bold text-indigo-600 dark:text-indigo-300">
+                {Number(branchForm.radiusMeters) || 100}m
+              </span>
+            </div>
+            <input
+              id="branch-radius-slider"
+              data-testid="branch-radius-slider"
+              type="range"
+              min={20}
+              max={2000}
+              step={10}
+              value={Math.min(2000, Math.max(20, Number(branchForm.radiusMeters) || 100))}
+              onChange={(e) => {
+                setBranchError(null);
+                setBranchForm({ ...branchForm, radiusMeters: e.target.value });
+              }}
+              className="w-full accent-indigo-500 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5">
+              <span>20m</span>
+              <span>100m default</span>
+              <span>2,000m</span>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label htmlFor="branch-work-start" className="block text-xs font-semibold mb-1">

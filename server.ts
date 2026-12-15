@@ -15,7 +15,7 @@ import { readyReportsFormsRouter, startPhase2Scheduler } from './server/routes/r
 import { tasksCustomersLocationsRouter } from './server/routes/tasksCustomersLocations';
 import { usersRouter } from './server/routes/users';
 import { seedDatabase } from './server/seed';
-import { storageProvider } from './server/services/storage';
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, storageProvider } from './server/services/storage';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -113,11 +113,22 @@ async function startServer() {
       _next: express.NextFunction
     ) => {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        res.status(400).json({ error: 'Uploaded file exceeds maximum allowed size (5MB).' });
+        res.status(413).json({
+          error: `Uploaded file exceeds maximum allowed size (${MAX_UPLOAD_MB}MB). Please compress the image before uploading.`,
+          code: 'FILE_TOO_LARGE',
+          maxSizeBytes: MAX_UPLOAD_BYTES,
+        });
+        return;
+      }
+      if (err.code === 'LIMIT_FILE_COUNT') {
+        res.status(400).json({
+          error: 'Too many files uploaded in a single request.',
+          code: 'TOO_MANY_FILES',
+        });
         return;
       }
       if (err.message?.includes('Only JPEG, PNG') || err.message?.includes('Unsupported file type')) {
-        res.status(400).json({ error: err.message });
+        res.status(400).json({ error: err.message, code: 'UNSUPPORTED_FILE_TYPE' });
         return;
       }
       console.error('[API Error]', err);

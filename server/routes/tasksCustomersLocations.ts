@@ -425,7 +425,11 @@ tasksCustomersLocationsRouter.get('/customers', requirePermission('customers', '
   const tag = String(req.query.tag ?? '').trim().toLowerCase();
 
   if (status) customers = customers.filter((c) => c.status === status);
-  if (assignee) customers = customers.filter((c) => c.assignedTo === assignee);
+  if (assignee === 'unassigned') {
+    customers = customers.filter((c) => !c.assignedTo);
+  } else if (assignee) {
+    customers = customers.filter((c) => c.assignedTo === assignee);
+  }
   if (tag) customers = customers.filter((c) => c.tags.some((t) => t.toLowerCase() === tag));
   if (search) {
     customers = customers.filter(
@@ -457,6 +461,10 @@ tasksCustomersLocationsRouter.get('/customers', requirePermission('customers', '
       if (in30) visited30d++;
       return {
         ...c,
+        assignedTo: c.assignedTo ?? null,
+        assignedUserId: c.assignedTo ?? null,
+        unassigned: !c.assignedTo,
+        assignmentStatus: c.assignedTo ? ('assigned' as const) : ('unassigned' as const),
         assignedToName: c.assignedTo ? userMap.get(c.assignedTo)?.name ?? null : null,
         visitedLast7Days: in7,
         visitedLast30Days: in30,
@@ -631,12 +639,14 @@ tasksCustomersLocationsRouter.post('/customers', requirePermission('customers', 
 
   const companyId = req.auth!.companyId;
   const existingCustomers = await db.find('customers', (c) => c.companyId === companyId);
-  const code = (
-    parsed.data.code?.trim() ||
-    `CUST-${String(existingCustomers.length + 1).padStart(4, '0')}`
-  ).toUpperCase();
-
-  if (existingCustomers.some((c) => c.code.toUpperCase() === code)) {
+  const existingCodes = new Set(existingCustomers.map((c) => c.code.toUpperCase()));
+  let code = (parsed.data.code?.trim() || '').toUpperCase();
+  if (!code) {
+    let seq = existingCustomers.length + 1;
+    do {
+      code = `CUST-${String(seq++).padStart(4, '0')}`;
+    } while (existingCodes.has(code));
+  } else if (existingCodes.has(code)) {
     res.status(409).json({ error: `Customer code "${code}" already exists in your company.` });
     return;
   }
@@ -678,7 +688,15 @@ tasksCustomersLocationsRouter.post('/customers', requirePermission('customers', 
     afterSummary: { name: created.name, code: created.code },
   });
 
-  res.status(201).json({ customer: created });
+  res.status(201).json({
+    customer: {
+      ...created,
+      assignedTo: created.assignedTo ?? null,
+      assignedUserId: created.assignedTo ?? null,
+      unassigned: !created.assignedTo,
+      assignmentStatus: created.assignedTo ? 'assigned' : 'unassigned',
+    },
+  });
 });
 
 tasksCustomersLocationsRouter.get('/customers/:id', requirePermission('customers', 'view'), async (req, res) => {
@@ -708,6 +726,10 @@ tasksCustomersLocationsRouter.get('/customers/:id', requirePermission('customers
   res.json({
     customer: {
       ...customer,
+      assignedTo: customer.assignedTo ?? null,
+      assignedUserId: customer.assignedTo ?? null,
+      unassigned: !customer.assignedTo,
+      assignmentStatus: customer.assignedTo ? 'assigned' : 'unassigned',
       assignedToName: customer.assignedTo ? userMap.get(customer.assignedTo)?.name ?? null : null,
     },
     visits: visits.map((v) => ({
@@ -736,7 +758,38 @@ tasksCustomersLocationsRouter.put('/customers/:id', requirePermission('customers
     return;
   }
 
-  const updated = await db.updateById('customers', existing._id, parsed.data);
+  if (parsed.data.assignedTo !== undefined && parsed.data.assignedTo !== null) {
+    const targetUser = companyUsers.find((u) => u._id === parsed.data.assignedTo);
+    if (!targetUser) {
+      res.status(400).json({ error: 'Assigned employee not found in this company.' });
+      return;
+    }
+    if (!accessibleIds.has(targetUser._id)) {
+      res.status(403).json({ error: 'Assigned employee is outside your reporting scope.' });
+      return;
+    }
+  }
+
+  const patch = { ...parsed.data };
+  if (patch.code !== undefined) {
+    const trimmedCode = patch.code.trim().toUpperCase();
+    if (trimmedCode) {
+      const companyCustomers = await db.find('customers', (c) => c.companyId === companyId);
+      if (
+        companyCustomers.some(
+          (c) => c._id !== existing._id && c.code.toUpperCase() === trimmedCode
+        )
+      ) {
+        res.status(409).json({ error: `Customer code "${trimmedCode}" already exists in your company.` });
+        return;
+      }
+      patch.code = trimmedCode;
+    } else {
+      delete patch.code;
+    }
+  }
+
+  const updated = await db.updateById('customers', existing._id, patch);
   await recordAuditLog({
     companyId,
     actorId: req.auth!.userId,
@@ -744,10 +797,20 @@ tasksCustomersLocationsRouter.put('/customers/:id', requirePermission('customers
     action: 'update',
     entity: 'customer',
     entityId: existing._id,
-    beforeSummary: { name: existing.name, status: existing.status },
-    afterSummary: { name: updated?.name, status: updated?.status },
+    beforeSummary: { name: existing.name, status: existing.status, assignedTo: existing.assignedTo },
+    afterSummary: { name: updated?.name, status: updated?.status, assignedTo: updated?.assignedTo },
   });
-  res.json({ customer: updated });
+  res.json({
+    customer: updated
+      ? {
+          ...updated,
+          assignedTo: updated.assignedTo ?? null,
+          assignedUserId: updated.assignedTo ?? null,
+          unassigned: !updated.assignedTo,
+          assignmentStatus: updated.assignedTo ? 'assigned' : 'unassigned',
+        }
+      : null,
+  });
 });
 
 tasksCustomersLocationsRouter.delete('/customers/:id', requirePermission('customers', 'delete'), async (req, res) => {

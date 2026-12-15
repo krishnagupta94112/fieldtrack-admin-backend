@@ -383,6 +383,72 @@ class FieldTrackStore {
     this.persistFile();
     return true;
   }
+
+  /**
+   * Atomically claims an unassigned active customer within the caller's company.
+   * Uses MongoDB single-document findOneAndUpdate in mongo mode, and a synchronous
+   * single-tick check-and-set in file mode so concurrent claims never double-assign.
+   */
+  public async claimCustomerAtomic(
+    companyId: string,
+    customerId: string,
+    userId: string
+  ): Promise<
+    | { status: 'claimed'; customer: CustomerDoc }
+    | { status: 'not_found' }
+    | { status: 'already_assigned'; assignedTo: string }
+  > {
+    const updatedAt = new Date().toISOString();
+
+    if (this.mode === 'mongo') {
+      const updated = await CustomerModel.findOneAndUpdate(
+        {
+          _id: customerId,
+          companyId,
+          status: 'active',
+          $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }],
+        },
+        { $set: { assignedTo: userId, updatedAt } },
+        { new: true }
+      ).lean();
+
+      if (updated) {
+        return {
+          status: 'claimed',
+          customer: normalizeDoc(updated as { _id: unknown }) as CustomerDoc,
+        };
+      }
+
+      const existing = await CustomerModel.findOne({ _id: customerId, companyId }).lean();
+      if (!existing || existing.status !== 'active') {
+        return { status: 'not_found' };
+      }
+      return {
+        status: 'already_assigned',
+        assignedTo: String(existing.assignedTo),
+      };
+    }
+
+    const existing = this.state.customers.find(
+      (c) => c._id === customerId && c.companyId === companyId
+    );
+    if (!existing || existing.status !== 'active') {
+      return { status: 'not_found' };
+    }
+    if (existing.assignedTo) {
+      return {
+        status: 'already_assigned',
+        assignedTo: existing.assignedTo,
+      };
+    }
+    existing.assignedTo = userId;
+    existing.updatedAt = updatedAt;
+    this.persistFile();
+    return {
+      status: 'claimed',
+      customer: structuredClone(existing),
+    };
+  }
 }
 
 export const db = new FieldTrackStore();

@@ -10,13 +10,23 @@ import {
   notifyManagersAndAdminsOfUser,
 } from '../services/phase2Helpers';
 import {
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_MB,
   attachmentUploadMiddleware,
   formFilesUploadMiddleware,
   photoUploadMiddleware,
   storageProvider,
 } from '../services/storage';
-import type { GeoPoint, LeaveRequestDoc, TaskDoc, VehicleType, VisitDoc } from '../types';
+import type {
+  CustomerDoc,
+  GeoPoint,
+  LeaveRequestDoc,
+  TaskDoc,
+  VehicleType,
+  VisitDoc,
+} from '../types';
 import { formatDateInTimezone, haversineDistanceKm, isWithinGeofence } from '../utils/geo';
+import { logMobileValidationRejection } from '../utils/mobileValidation';
 import {
   canDeductLeaveBalance,
   computeKmReimbursement,
@@ -452,10 +462,21 @@ mobilePhase2Router.post(
 // 2. MOBILE CUSTOMERS & LOCATIONS
 // =========================================================================
 
+function formatMobileCustomer(c: CustomerDoc) {
+  return {
+    ...c,
+    assignedTo: c.assignedTo ?? null,
+    assignedUserId: c.assignedTo ?? null,
+    unassigned: !c.assignedTo,
+    assignmentStatus: c.assignedTo ? ('assigned' as const) : ('unassigned' as const),
+  };
+}
+
 // GET /api/mobile/customers
 mobilePhase2Router.get('/customers', async (req, res) => {
   const user = req.currentUser!;
   const mineOnly = String(req.query.mine ?? 'false') === 'true';
+  const unassignedOnly = String(req.query.unassigned ?? 'false') === 'true';
   const search = String(req.query.search ?? '').trim().toLowerCase();
   const tag = String(req.query.tag ?? '').trim().toLowerCase();
 
@@ -464,17 +485,24 @@ mobilePhase2Router.get('/customers', async (req, res) => {
     (c) => c.companyId === user.companyId && c.status === 'active'
   );
 
-  const filtered = customers.filter((c) => {
-    if (mineOnly && c.assignedTo && c.assignedTo !== user._id) return false;
-    if (tag && !c.tags.some((t) => t.toLowerCase() === tag)) return false;
-    if (search) {
-      const hay = `${c.name} ${c.code} ${c.contactPerson} ${c.phone} ${c.address}`.toLowerCase();
-      if (!hay.includes(search)) return false;
-    }
-    return true;
-  });
+  const filtered = customers
+    .filter((c) => {
+      const isUnassigned = !c.assignedTo;
+      const isMine = c.assignedTo === user._id;
+      // Strict assignment visibility: only customers assigned to this user OR unassigned in the same company
+      if (!isUnassigned && !isMine) return false;
+      if (mineOnly && !isMine) return false;
+      if (unassignedOnly && !isUnassigned) return false;
+      if (tag && !c.tags.some((t) => t.toLowerCase() === tag)) return false;
+      if (search) {
+        const hay = `${c.name} ${c.code} ${c.contactPerson} ${c.phone} ${c.address}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  res.json({ data: filtered });
+  res.json({ data: filtered.map(formatMobileCustomer) });
 });
 
 // POST /api/mobile/customers
@@ -502,14 +530,25 @@ mobilePhase2Router.post('/customers', async (req, res) => {
 
   const parsed = mobileCustomerSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid customer payload', details: parsed.error.flatten() });
+    const flattened = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: '/api/mobile/customers',
+      userId: user._id,
+      details: flattened,
+    });
+    res.status(400).json({ error: 'Invalid customer payload', details: flattened });
     return;
   }
 
   const companyCustomers = await db.find('customers', (c) => c.companyId === user.companyId);
-  const code =
-    parsed.data.code || `CUST-${String(companyCustomers.length + 101).padStart(3, '0')}`;
-  if (companyCustomers.some((c) => c.code.toLowerCase() === code.toLowerCase())) {
+  const existingCodes = new Set(companyCustomers.map((c) => c.code.toLowerCase()));
+  let code = parsed.data.code.trim().toUpperCase();
+  if (!code) {
+    let seq = companyCustomers.length + 101;
+    do {
+      code = `CUST-${String(seq++).padStart(4, '0')}`;
+    } while (existingCodes.has(code.toLowerCase()));
+  } else if (existingCodes.has(code.toLowerCase())) {
     res.status(409).json({ error: `Customer code "${code}" already exists.` });
     return;
   }
@@ -533,7 +572,29 @@ mobilePhase2Router.post('/customers', async (req, res) => {
     totalVisits: 0,
   });
 
-  res.status(201).json({ customer: created });
+  res.status(201).json({ customer: formatMobileCustomer(created) });
+});
+
+// POST /api/mobile/customers/:id/claim (atomic claim of an unassigned customer)
+mobilePhase2Router.post('/customers/:id/claim', async (req, res) => {
+  const user = req.currentUser!;
+  const result = await db.claimCustomerAtomic(user.companyId, req.params.id, user._id);
+
+  if (result.status === 'not_found') {
+    res.status(404).json({ error: 'Customer not found.' });
+    return;
+  }
+
+  if (result.status === 'already_assigned') {
+    res.status(409).json({
+      error: 'Customer is already assigned to a user.',
+      code: 'ALREADY_ASSIGNED',
+      assignedUserId: result.assignedTo,
+    });
+    return;
+  }
+
+  res.json({ customer: formatMobileCustomer(result.customer) });
 });
 
 // GET /api/mobile/customers/:id/history
@@ -554,7 +615,7 @@ mobilePhase2Router.get('/customers/:id/history', async (req, res) => {
   );
   visits.sort((a, b) => new Date(b.checkinTime).getTime() - new Date(a.checkinTime).getTime());
 
-  res.json({ customer, visits });
+  res.json({ customer: formatMobileCustomer(customer), visits });
 });
 
 // GET /api/mobile/locations
@@ -1017,8 +1078,12 @@ mobilePhase2Router.post(
         if (mimeMatch) {
           const mime = mimeMatch[1];
           const buf = Buffer.from(mimeMatch[2], 'base64');
-          if (buf.length > 5 * 1024 * 1024) {
-            res.status(400).json({ error: `Field "${field.label}" exceeds 5MB limit.` });
+          if (buf.length > MAX_UPLOAD_BYTES) {
+            res.status(413).json({
+              error: `Field "${field.label}" exceeds the maximum upload size of ${MAX_UPLOAD_MB}MB.`,
+              code: 'FILE_TOO_LARGE',
+              maxSizeBytes: MAX_UPLOAD_BYTES,
+            });
             return;
           }
           const stored = await storageProvider.saveBuffer(
