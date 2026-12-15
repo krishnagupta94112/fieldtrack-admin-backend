@@ -14,6 +14,15 @@ import {
   haversineDistanceKm,
   isWithinGeofence,
 } from '../utils/geo';
+import {
+  attendanceInSchema,
+  attendanceOutSchema,
+  locationBatchSchema,
+  logMobileValidationRejection,
+  resolveEffectiveGeofence,
+  visitCheckinSchema,
+  visitCheckoutSchema,
+} from '../utils/mobileValidation';
 import { phonesMatch } from '../utils/phone';
 
 export const mobileRouter = Router();
@@ -270,25 +279,20 @@ mobileRouter.post('/device/register', async (req, res) => {
 });
 
 // POST /api/mobile/attendance/in
-const attendanceInSchema = z.object({
-  planNote: z.string().trim().max(500).optional().default(''),
-  time: z.string().datetime().optional(),
-  location: z.object({
-    lat: z.number().min(-90).max(90),
-    lng: z.number().min(-180).max(180),
-    address: z.string().max(300).optional(),
-  }),
-  batteryLevel: z.number().min(0).max(100).nullable().optional(),
-});
-
 mobileRouter.post('/attendance/in', async (req, res) => {
+  const user = req.currentUser!;
   const parsed = attendanceInSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid attendance IN payload', details: parsed.error.flatten() });
+    const details = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/attendance/in',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({ error: 'Invalid attendance IN payload', details });
     return;
   }
 
-  const user = req.currentUser!;
   const company = await db.findById('companies', user.companyId);
   const timezone = company?.timezone ?? 'Asia/Kolkata';
   const inTime = parsed.data.time ?? new Date().toISOString();
@@ -308,34 +312,75 @@ mobileRouter.post('/attendance/in', async (req, res) => {
 
   // Enforce location-restricted geofence when configured
   if (user.config.attendanceMethod === 'location-restricted') {
-    let geofence = user.config.attendanceLocation;
-    if (!geofence && user.config.attendanceLocationId) {
-      const savedLoc = await db.findById('locations', user.config.attendanceLocationId);
-      if (savedLoc && savedLoc.companyId === user.companyId) {
-        geofence = {
-          lat: savedLoc.latitude,
-          lng: savedLoc.longitude,
-          radiusMeters: savedLoc.radiusMeters,
-        };
+    const savedLoc = user.config.attendanceLocationId
+      ? await db.findById('locations', user.config.attendanceLocationId)
+      : null;
+    const validSavedLoc = savedLoc && savedLoc.companyId === user.companyId ? savedLoc : null;
+
+    let workLoc = null;
+    if (user.workLocationId) {
+      if (user.workLocationType === 'location') {
+        const wl = await db.findById('locations', user.workLocationId);
+        if (wl && wl.companyId === user.companyId) workLoc = wl;
+      } else {
+        const wb = await db.findById('branches', user.workLocationId);
+        if (wb && wb.companyId === user.companyId) {
+          workLoc = wb;
+        } else {
+          const wl = await db.findById('locations', user.workLocationId);
+          if (wl && wl.companyId === user.companyId) workLoc = wl;
+        }
       }
     }
-    if (!geofence && user.branchId) {
-      const branch = await db.findById('branches', user.branchId);
-      if (branch) {
-        geofence = { lat: branch.latitude, lng: branch.longitude, radiusMeters: branch.radiusMeters };
-      }
+
+    const rawBranch = user.branchId ? await db.findById('branches', user.branchId) : null;
+    const validBranch = rawBranch && rawBranch.companyId === user.companyId ? rawBranch : null;
+
+    const { geofence } = resolveEffectiveGeofence({
+      userAttendanceLocation: user.config.attendanceLocation,
+      savedLocation: validSavedLoc,
+      workLocation: workLoc,
+      branch: validBranch,
+    });
+
+    if (!geofence) {
+      console.warn(
+        `[FieldTrack][AttendanceGeofenceMissing] ${JSON.stringify({
+          endpoint: 'POST /api/mobile/attendance/in',
+          userId: user._id,
+          employeeCode: user.employeeCode,
+          branchId: user.branchId,
+          branchName: validBranch?.name ?? null,
+          workLocationId: user.workLocationId ?? null,
+          attendanceLocationId: user.config.attendanceLocationId ?? null,
+        })}`
+      );
+      res.status(400).json({
+        error:
+          'Attendance geofence coordinates and radius are not configured for your assigned branch or location. Ask your administrator to set latitude, longitude, and radius.',
+        code: 'MISSING_ATTENDANCE_GEOFENCE',
+      });
+      return;
     }
-    if (geofence) {
-      const check = isWithinGeofence(parsed.data.location, geofence, geofence.radiusMeters);
-      if (!check.within) {
-        res.status(400).json({
-          error: `Outside allowed attendance radius: you are ${check.distanceMeters}m away (allowed: ${geofence.radiusMeters}m).`,
+
+    const check = isWithinGeofence(parsed.data.location, geofence, geofence.radiusMeters);
+    if (!check.within) {
+      console.warn(
+        `[FieldTrack][AttendanceGeofenceRejected] ${JSON.stringify({
+          endpoint: 'POST /api/mobile/attendance/in',
+          userId: user._id,
           code: 'OUTSIDE_GEOFENCE',
           distanceMeters: check.distanceMeters,
           allowedRadiusMeters: geofence.radiusMeters,
-        });
-        return;
-      }
+        })}`
+      );
+      res.status(400).json({
+        error: `Outside allowed attendance radius: you are ${check.distanceMeters}m away (allowed: ${geofence.radiusMeters}m).`,
+        code: 'OUTSIDE_GEOFENCE',
+        distanceMeters: check.distanceMeters,
+        allowedRadiusMeters: geofence.radiusMeters,
+      });
+      return;
     }
   }
 
@@ -405,25 +450,19 @@ mobileRouter.post('/attendance/in', async (req, res) => {
 });
 
 // POST /api/mobile/attendance/out
-const attendanceOutSchema = z.object({
-  endNote: z.string().trim().max(500).optional().default(''),
-  time: z.string().datetime().optional(),
-  location: z.object({
-    lat: z.number().min(-90).max(90),
-    lng: z.number().min(-180).max(180),
-    address: z.string().max(300).optional(),
-  }),
-  batteryLevel: z.number().min(0).max(100).nullable().optional(),
-});
-
 mobileRouter.post('/attendance/out', async (req, res) => {
+  const user = req.currentUser!;
   const parsed = attendanceOutSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid attendance OUT payload', details: parsed.error.flatten() });
+    const details = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/attendance/out',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({ error: 'Invalid attendance OUT payload', details });
     return;
   }
-
-  const user = req.currentUser!;
   const company = await db.findById('companies', user.companyId);
   const timezone = company?.timezone ?? 'Asia/Kolkata';
   const outTime = parsed.data.time ?? new Date().toISOString();
@@ -508,42 +547,27 @@ function parseLocationField(raw: unknown): { lat: number; lng: number; address?:
 
 // POST /api/mobile/visits/checkin
 mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), async (req, res) => {
+  const user = req.currentUser!;
   const loc = parseLocationField(req.body.location) ?? {
     lat: Number(req.body.lat),
     lng: Number(req.body.lng),
     address: req.body.address ? String(req.body.address) : undefined,
   };
 
-  const schema = z.object({
-    customerId: z.string().nullable().optional(),
-    locationId: z.string().nullable().optional(),
-    taskId: z.string().nullable().optional(),
-    customerName: z.string().trim().min(2).max(160).optional(),
-    eventType: z
-      .enum(['visit', 'meeting', 'campaign', 'delivery', 'service', 'other'])
-      .optional()
-      .default('visit'),
-    peopleMetCount: z.coerce.number().int().min(0).max(500).optional().default(1),
-    notes: z.string().trim().max(1000).optional().default(''),
-    time: z.string().datetime().optional(),
-    requiresApproval: z.union([z.boolean(), z.string()]).optional(),
-    location: z.object({
-      lat: z.number().min(-90).max(90),
-      lng: z.number().min(-180).max(180),
-      address: z.string().max(300).optional(),
-    }),
-  });
-
-  const parsed = schema.safeParse({
+  const parsed = visitCheckinSchema.safeParse({
     ...req.body,
     location: loc,
   });
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid visit check-in payload', details: parsed.error.flatten() });
+    const details = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/visits/checkin',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({ error: 'Invalid visit check-in payload', details });
     return;
   }
-
-  const user = req.currentUser!;
   const company = await db.findById('companies', user.companyId);
   const timezone = company?.timezone ?? 'Asia/Kolkata';
   const checkinTime = parsed.data.time ?? new Date().toISOString();
@@ -572,7 +596,21 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
   const resolvedCustomerName =
     parsed.data.customerName || linkedCustomer?.name || linkedLocation?.name || '';
   if (!resolvedCustomerName || resolvedCustomerName.length < 2) {
-    res.status(400).json({ error: 'customerName, customerId, or locationId is required.' });
+    const details = {
+      formErrors: [],
+      fieldErrors: {
+        customerName: ['customerName, customerId, or locationId is required.'],
+      },
+    };
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/visits/checkin',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({
+      error: 'customerName, customerId, or locationId is required.',
+      details,
+    });
     return;
   }
 
@@ -693,6 +731,7 @@ mobileRouter.post('/visits/checkin', photoUploadMiddleware.single('photo'), asyn
 
 // POST /api/mobile/visits/:id/checkout
 mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'), async (req, res) => {
+  const user = req.currentUser!;
   const loc = parseLocationField(req.body.location) ??
     (req.body.lat !== undefined && req.body.lng !== undefined
       ? {
@@ -702,33 +741,20 @@ mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'),
         }
       : null);
 
-  const schema = z.object({
-    eventType: z
-      .enum(['visit', 'meeting', 'campaign', 'delivery', 'service', 'other'])
-      .optional(),
-    peopleMetCount: z.coerce.number().int().min(0).max(500).optional(),
-    notes: z.string().trim().max(1000).optional(),
-    time: z.string().datetime().optional(),
-    location: z
-      .object({
-        lat: z.number().min(-90).max(90),
-        lng: z.number().min(-180).max(180),
-        address: z.string().max(300).optional(),
-      })
-      .nullable()
-      .optional(),
-  });
-
-  const parsed = schema.safeParse({
+  const parsed = visitCheckoutSchema.safeParse({
     ...req.body,
     location: loc,
   });
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid visit checkout payload', details: parsed.error.flatten() });
+    const details = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/visits/:id/checkout',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({ error: 'Invalid visit checkout payload', details });
     return;
   }
-
-  const user = req.currentUser!;
   const visit = await db.findById('visits', req.params.id);
   if (!visit || visit.companyId !== user.companyId || visit.userId !== user._id) {
     res.status(404).json({ error: 'Visit not found.' });
@@ -782,17 +808,6 @@ mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'),
     }
   }
 
-  // Update linked customer lastVisitAt and totalVisits on visit completion
-  if (updated.customerId) {
-    const cust = await db.findById('customers', updated.customerId);
-    if (cust && cust.companyId === user.companyId) {
-      await db.updateById('customers', cust._id, {
-        lastVisitAt: checkoutTime,
-        totalVisits: (cust.totalVisits ?? 0) + 1,
-      });
-    }
-  }
-
   await notifyManagersAndAdmins(user.companyId, user, {
     type: 'checkout',
     title: 'Visit completed',
@@ -804,33 +819,19 @@ mobileRouter.post('/visits/:id/checkout', photoUploadMiddleware.single('photo'),
 });
 
 // POST /api/mobile/locations/batch
-const locationBatchSchema = z.object({
-  points: z
-    .array(
-      z.object({
-        clientPointId: z.string().trim().min(1).max(120),
-        timestamp: z.string().datetime(),
-        latitude: z.number().min(-90).max(90),
-        longitude: z.number().min(-180).max(180),
-        accuracyMeters: z.number().min(0).max(50000).optional().default(12),
-        speedKmh: z.number().min(0).max(500).optional().default(0),
-        batteryLevel: z.number().min(0).max(100).nullable().optional().default(null),
-        isMock: z.boolean().optional().default(false),
-        source: z.enum(['gps', 'network', 'manual']).optional().default('gps'),
-      })
-    )
-    .min(1)
-    .max(500),
-});
-
 mobileRouter.post('/locations/batch', async (req, res) => {
+  const user = req.currentUser!;
   const parsed = locationBatchSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid location batch', details: parsed.error.flatten() });
+    const details = parsed.error.flatten();
+    logMobileValidationRejection({
+      endpoint: 'POST /api/mobile/locations/batch',
+      userId: user._id,
+      details,
+    });
+    res.status(400).json({ error: 'Invalid location batch', details });
     return;
   }
-
-  const user = req.currentUser!;
   const company = await db.findById('companies', user.companyId);
   const timezone = company?.timezone ?? 'Asia/Kolkata';
 
